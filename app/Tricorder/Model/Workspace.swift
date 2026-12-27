@@ -297,7 +297,7 @@ final class Workspace {
     }
 
     /// What was dropped on a window: an environment file is taken in; a video starts what the page says.
-    func dropped(_ urls: [URL], video: (URL) -> Void) -> Bool {
+    @discardableResult func dropped(_ urls: [URL], video: (URL) -> Void) -> Bool {
         if let f = urls.first(where: { $0.pathExtension.lowercased() == EnvironmentFile.pathExtension }) { Task { await receive(f) }; return true }
         guard let v = urls.first(where: { ManifestStore.videoExtensions.contains($0.pathExtension.lowercased()) }) else { return false }
         video(v)

@@ -27,13 +27,29 @@ final class EnvironmentFileTests: XCTestCase {
         func le32(_ v: Int) -> Data { withUnsafeBytes(of: UInt32(v).littleEndian) { Data($0) } }
         for (n, d) in entries {
             let crc = Int(d.withUnsafeBytes { crc32(0, $0.bindMemory(to: Bytef.self).baseAddress, uInt(d.count)) })
-            let common = le16(Int(method)) + le16(0) + le16(33) + le32(crc) + le32(d.count) + le32(d.count) + le16(n.utf8.count)
-            dir += le32(0x0201_4b50) + le16(20) + le16(20) + le16(0) + common + le16(0) + le16(0) + le16(0) + le16(0) + le32(0) + le32(out.count) + Data(n.utf8)
-            out += le32(0x0403_4b50) + le16(20) + le16(0) + common + le16(0) + Data(n.utf8)
+            var common = le16(Int(method))
+            for v in [0, 33] { common += le16(v) }                                   // the time and the day
+            for v in [crc, d.count, d.count] { common += le32(v) }
+            common += le16(n.utf8.count)
+            dir += le32(0x0201_4b50)
+            for v in [20, 20, 0] { dir += le16(v) }
+            dir += common
+            for _ in 0..<4 { dir += le16(0) }
+            for v in [0, out.count] { dir += le32(v) }
+            dir += Data(n.utf8)
+            out += le32(0x0403_4b50)
+            for v in [20, 0] { out += le16(v) }
+            out += common
+            out += le16(0)
+            out += Data(n.utf8)
             out += n == spoil ? Data(d.map { $0 ^ 1 }) : d
         }
         let start = out.count
-        out += dir + le32(0x0605_4b50) + le16(0) + le16(0) + le16(entries.count) + le16(entries.count) + le32(dir.count) + le32(start) + le16(0)
+        out += dir
+        out += le32(0x0605_4b50)
+        for v in [0, 0, entries.count, entries.count] { out += le16(v) }
+        for v in [dir.count, start] { out += le32(v) }
+        out += le16(0)
         let url = folder.appending(path: name)
         try out.write(to: url)
         return url

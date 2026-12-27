@@ -123,7 +123,10 @@ extension View { func framed() -> some View { modifier(Framed()) } }
 /// What one received environment's page has read of its file.
 @MainActor @Observable
 final class ReceivedContents {
-    private(set) var model: URL?, plan: PlanOverlay?, photo: URL?, sheet: URL?
+    private(set) var model: URL?
+    private(set) var plan: PlanOverlay?
+    private(set) var photo: URL?
+    private(set) var sheet: URL?
     private(set) var problem: String?
 
     func load(_ e: ReceivedEnvironment, from library: ReceivedLibrary) async {

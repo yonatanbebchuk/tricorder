@@ -6,6 +6,11 @@ options:
   deploymentTarget:
     macOS: "26.0"
   createIntermediateGroups: true
+# The house style is a library of the autobiography repository, which is private: check it out beside this one
+# (../autobiography from the root of this checkout). None of its code is kept here.
+packages:
+  autobiography:
+    path: ../../autobiography
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -26,6 +31,9 @@ targets:
     platform: macOS
     sources:
       - path: Tricorder
+    dependencies:
+      - package: autobiography
+        product: House
     settings:
       base:
         PRODUCT_NAME: "Tricorder"

@@ -649,6 +649,7 @@ struct EditableModelView: NSViewRepresentable {
                 v.pointOfView = scene.rootNode.childNode(withName: "PreviewCamera", recursively: false)
                 context.coordinator.home = v.pointOfView?.transform
                 context.coordinator.overlayNode.removeFromParentNode()
+                scene.rootNode.childNodes.filter { $0.name == "overlay" }.forEach { $0.removeFromParentNode() }
                 context.coordinator.overlayNode = SCNNode()
                 context.coordinator.overlayNode.name = "overlay"
                 context.coordinator.overlayNode.categoryBitMask = 2
@@ -735,5 +736,9 @@ struct EditableModelView: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ v: SCNView, coordinator: Coordinator) { v.scene = nil }
+    /// The scene is kept for the next view of this model, so what was drawn over it goes with this one.
+    static func dismantleNSView(_ v: SCNView, coordinator: Coordinator) {
+        coordinator.overlayNode.removeFromParentNode()
+        v.scene = nil
+    }
 }

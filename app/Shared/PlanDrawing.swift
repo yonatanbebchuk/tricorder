@@ -255,12 +255,14 @@ struct PlanDrawing: View {
                         ctx.draw(Text(String(format: "%.2f m", m.meters)).font(.system(size: 10, weight: .semibold)).foregroundStyle(PlanInk.measured), at: CGPoint(x: mid.x, y: mid.y - 10))
                     }
                 }
-                // north arrow, rotated with the plan
-                let nTip = pt(overlay.xMin + overlay.widthM + 1.0, overlay.yMax + 0.5)
-                let nTail = pt(overlay.xMin + overlay.widthM + 1.0, overlay.yMax - 1.5)
-                var np = Path(); np.move(to: nTail); np.addLine(to: nTip)
-                ctx.stroke(np, with: .color(.primary), lineWidth: 1.2)
-                ctx.draw(Text("N").font(.system(size: 11, weight: .bold)), at: CGPoint(x: nTip.x, y: nTip.y - 9))
+                // north, in the corner, turned with the plan
+                let from = pt(overlay.xMin, overlay.yMax), to = pt(overlay.xMin, overlay.yMax + 1), run = max(hypot(to.x - from.x, to.y - from.y), 0.001)
+                let d = CGVector(dx: (to.x - from.x) / run, dy: (to.y - from.y) / run), at = CGPoint(x: size.width - 34, y: 34)
+                var arrow = Path()
+                arrow.move(to: CGPoint(x: at.x - d.dx * 14, y: at.y - d.dy * 14))
+                arrow.addLine(to: CGPoint(x: at.x + d.dx * 8, y: at.y + d.dy * 8))
+                ctx.stroke(arrow, with: .color(.primary), lineWidth: 1.2)
+                ctx.draw(Text("N").font(.system(size: 11, weight: .bold)), at: CGPoint(x: at.x + d.dx * 17, y: at.y + d.dy * 17))
             } symbols: {
                 if let img = picture {
                     FileImage(url: img, maxPixel: 3000).tag("ortho")

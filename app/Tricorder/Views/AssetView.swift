@@ -42,6 +42,7 @@ struct AssetView: View {
             ThingHeader(name: asset.name) { if supersededBy != nil { HouseLabel(text: "earlier", dot: House.Ink.quiet) } }
             if asset.kind == .sitePlan, let o = record.overlay { SitePlanView(record: record, overlay: o).wide(m) } else { viewer.wide(m) }
             facts
+            if asset.kind == .sitePlan, let o = record.overlay { PlanQuantities(overlay: o) }
             if let t = record.transform { ScaleSection(transform: t) }
             if record.isModel {
                 things
@@ -187,8 +188,8 @@ struct ScaleSection: View {
                 Warning(text: "The measurements disagree by more than 3 %. Check them and lay out again.").padding(.horizontal, House.Row.inset)
             }
             HouseFact("Scale", String(format: "%.4f m per unit", transform.scale))
-            HouseFact("Level", transform.ground?.description ?? "–")
-            HouseFact("North", transform.north?.description ?? "–")
+            if let ground = transform.ground { HouseFact("Level", ground.description) }
+            if let north = transform.north { HouseFact("North", north.description) }
             ForEach(transform.residuals) { r in
                 HouseFact(r.id, String(format: "%.2f m", r.meters), note: String(format: "%+.1f cm against the mean", r.residualCm) + (r.source.map { ", \($0)" } ?? "") + (abs(r.residualCm) > 5 ? ", far off" : ""))
             }

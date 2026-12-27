@@ -49,7 +49,7 @@ struct MeasurementsEditor: View {
         HouseSection("Lengths", hanging: true) {
             ForEach(items) { item in
                 HStack(spacing: House.Space.md) {
-                    if item.isMesh { HouseIcon(name: "cube.transparent").frame(width: 36) } else { ItemPreview(item: item, dir: env.recording(item.recording)?.imagesDir, height: 48).frame(width: 36) }
+                    if item.isMesh { HouseIcon(name: "cube.transparent").frame(width: 84) } else { ItemPreview(item: item, dir: env.recording(item.recording)?.imagesDir, height: 48).frame(width: 84) }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(String(format: "%.2f m", item.meters)).font(House.Face.text(House.Face.body, .medium)).foregroundStyle(House.Ink.selected)
                         Text([item.note, item.isMesh ? "on \(env.asset(item.model ?? "")?.asset.name ?? "a model")" : "\(env.recording(item.recording)?.rec.name ?? item.recording), \(item.frame)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
@@ -135,7 +135,7 @@ struct FrameStrip: View {
                     LazyHStack(spacing: 4) {
                         ForEach(frames, id: \.self) { f in
                             FileImage(url: dir?.appending(path: f), maxPixel: 200)
-                                .frame(width: 66, height: 110)
+                                .frame(height: 72)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(f == selected ? House.Ink.selected : .clear, lineWidth: 2))
                                 .onTapGesture { selected = f }
@@ -144,7 +144,7 @@ struct FrameStrip: View {
                     }
                     .padding(.vertical, 2)
                 }
-                .frame(height: 118)
+                .frame(height: 80)
                 .onChange(of: selected) { _, f in
                     if let f, let i = frames.firstIndex(of: f) { index = Double(i); withAnimation { proxy.scrollTo(f, anchor: .center) } }
                 }

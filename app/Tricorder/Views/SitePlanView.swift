@@ -60,38 +60,37 @@ struct SitePlanView: View {
                     }
                 }
             }
-            quantities
         }
     }
+}
+
+/// The ground in figures: its extent, its boundary, and what it is made of.
+struct PlanQuantities: View {
+    let overlay: PlanOverlay
 
     /// How much of the boundary is wall, fence or not known.
-    private var edges: String {
-        guard let classes = overlay.boundary(boundarySource)?.edgeClasses else { return "" }
-        return classes.sorted { $0.key < $1.key }.map { ", \($0.key) " + String(format: "%.0f m", $0.value) }.joined()
-    }
+    private var edges: [(String, Double)] { (overlay.boundary(nil)?.edgeClasses ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) } }
 
-    /// The ground's extent, the boundary, and what the ground is made of.
-    private var quantities: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func title(_ word: String) -> String { word.prefix(1).uppercased() + word.dropFirst() }
+
+    var body: some View {
+        HouseSection("Ground", hanging: true) {
             HouseFact("Extent", String(format: "%.1f × %.1f m", overlay.widthM, overlay.heightM))
-            if let b = boundary {
-                HouseFact("Boundary", String(format: "%.0f m²", b.area), note: Format.count(b.points.count, "side")
-                          + (edges))
+            if let b = overlay.outline(nil) {
+                HouseFact("Boundary", String(format: "%.0f m²", b.area), note: ([Format.count(b.points.count, "side")] + edges.map { "\($0.0) " + String(format: "%.0f m", $0.1) }).joined(separator: ", "))
             }
             if let parts = overlay.landuse, !parts.isEmpty {
-                ForEach(parts) { p in HouseFact(p.name, String(format: "%.1f m²", p.areaM2)) }
+                ForEach(parts) { p in HouseFact(title(p.name), String(format: "%.1f m²", p.areaM2)) }
             } else if case .object(let areas)? = overlay.quantities?["areas"] {
-                ForEach(areas.sorted { ($0.value.double ?? 0) > ($1.value.double ?? 0) }, id: \.key) { k, v in HouseFact(k, String(format: "%.1f m²", v.double ?? 0)) }
+                ForEach(areas.sorted { ($0.value.double ?? 0) > ($1.value.double ?? 0) }, id: \.key) { k, v in HouseFact(title(k), String(format: "%.1f m²", v.double ?? 0)) }
             }
-            if case .object(let lengths)? = overlay.quantities?["lengths"] {
-                ForEach(lengths.sorted { $0.key < $1.key }, id: \.key) { k, v in HouseFact(k, String(format: "%.1f m", v.double ?? 0)) }
+            if edges.isEmpty, case .object(let lengths)? = overlay.quantities?["lengths"] {
+                ForEach(lengths.sorted { $0.key < $1.key }, id: \.key) { k, v in HouseFact(title(k), String(format: "%.1f m", v.double ?? 0)) }
             }
             if case .object(let counts)? = overlay.quantities?["counts"] {
-                let c = counts.sorted { $0.key < $1.key }.filter { !["area", "wall", "fence"].contains($0.key) }
-                if !c.isEmpty { HouseFact("Things", c.map { "\($0.value.int ?? 0) \($0.key)" }.joined(separator: ", ")) }
+                let c = counts.sorted { $0.key < $1.key }.filter { !["area", "wall", "fence", "stairs"].contains($0.key) }
+                if !c.isEmpty { HouseFact("Things", c.map { Format.count($0.value.int ?? 0, $0.key) }.joined(separator: ", ")) }
             }
         }
-        .padding(.top, House.Space.sm)
-        .padding(.horizontal, -House.Row.inset)
     }
 }

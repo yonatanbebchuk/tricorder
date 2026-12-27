@@ -12,3 +12,5 @@ app/Tricorder.xcodeproj/
 app/build/
 xcuserdata/
 *.egg-info/
+app/Info.plist
+app/Phone/Info.plist

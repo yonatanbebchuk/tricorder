@@ -1,8 +1,9 @@
+@preconcurrency import House
 import SceneKit
 import SwiftUI
 import simd
 
-/// The full-view mesh editor: the model fills the page; a click lands a dot on the surface, dots join into lines or close
+/// The model whole, to mark: it fills the page; a click lands a dot on the surface, dots join into lines or close
 /// into polygons, a class names them. Entities from the model's inventory are drawn as proposals you can accept, reject or
 /// remove; two clicks plus the taped metres make a measurement; `remove` and `patch` marks drive the edit run.
 /// Points are stored in the model's own frame: the preview USDZ was exported with the levelled transform and Blender's
@@ -73,23 +74,16 @@ struct MeshEditorView: View {
     var body: some View {
         HStack(spacing: 0) {
             viewer
-            Divider()
+            Rectangle().fill(House.Ink.hairline).frame(width: 1)
             panel.frame(width: 320)
         }
-        .navigationTitle("\(record.asset.name) · full view")
-        .navigationSubtitle(status.isEmpty ? "click the mesh to place a point · drag to orbit · scroll to zoom · ⌥ drag to pan" : status)
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Picker("Tool", selection: $tool) {
-                    ForEach(Tool.allCases) { t in Label(t.label, systemImage: t.symbol).tag(t) }
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: tool) { _, _ in current = [] }
-                Toggle("Entities", systemImage: "tag", isOn: $showEntities).disabled(entities.isEmpty)
-                Toggle("Marks", systemImage: "pencil.and.outline", isOn: $showMarks)
-                Button("Recenter", systemImage: "scope") { resetToken += 1 }
-            }
+        .housePageControls {
+            HouseBarChoice(selection: $tool, options: Tool.allCases.map { HouseBarOption($0, icon: $0.symbol, help: $0.label) })
+            if !entities.isEmpty { HouseBarButton(icon: "tag", help: "The inventory's outlines", active: showEntities) { showEntities.toggle() } }
+            HouseBarButton(icon: "pencil.and.outline", help: "Your marks", active: showMarks) { showMarks.toggle() }
+            HouseBarButton(icon: "scope", help: "Back to the whole of it") { resetToken += 1 }
         }
+        .onChange(of: tool) { _, _ in current = [] }
         .task(id: record.id) { adoptExistingMarks() }
     }
 
@@ -104,27 +98,27 @@ struct MeshEditorView: View {
                                   onContext: { world, screen, hit in contextClicked(world, at: screen, hit: hit) })
                 if let a = action { actionCard(a) }
             } else {
-                ContentUnavailableView("No 3D preview for this model", systemImage: "cube.transparent", description: Text("Run its scan again to export one."))
+                HouseEmpty("There is no preview of this model. Running its scan again makes one.").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if !current.isEmpty || tool != .select {
-                HStack(spacing: 10) {
-                    Text(hint).font(.caption).foregroundStyle(.secondary)
-                    if !current.isEmpty {
-                        Button("Undo Point") { _ = current.popLast() }.font(.caption)
-                        if tool != .measure {
-                            Button(shape == "polygon" ? "Close Polygon" : shape == "line" ? "Finish Line" : "Place", systemImage: "checkmark") { finishMark() }
-                                .font(.caption).buttonStyle(.glassProminent).disabled(current.count < minPoints)
-                        }
-                        Button("Cancel") { current = [] }.font(.caption)
+            HStack(spacing: House.Space.sm) {
+                Text(hint).font(.quietLine).foregroundStyle(House.Ink.text)
+                if !current.isEmpty {
+                    if tool != .measure, current.count >= minPoints {
+                        HouseWordButton(shape == "polygon" || tool == .edit ? "Close it" : "Finish", strong: true) { finishMark() }
                     }
+                    HouseTextLink("Take back a point") { _ = current.popLast() }
+                    HouseTextLink("Cancel") { current = [] }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6).glassEffect().padding(10)
             }
+            .padding(.horizontal, House.Space.md).frame(minHeight: House.Row.height)
+            .background(House.Ink.windowGround, in: RoundedRectangle(cornerRadius: House.Radius.row, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: House.Radius.row, style: .continuous).strokeBorder(House.Ink.hairline))
+            .padding(House.Space.md)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(House.Ink.windowGround)
     }
 
-    private var minPoints: Int { shape == "polygon" ? 3 : shape == "line" ? 2 : 1 }
+    private var minPoints: Int { tool == .edit || shape == "polygon" ? 3 : shape == "line" ? 2 : 1 }
 
     // MARK: right-click: what to do here
 
@@ -144,68 +138,74 @@ struct MeshEditorView: View {
         }
     }
 
+    /// What a thing is and how big, in one quiet line.
+    private func line(_ parts: [String?]) -> String { parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ") }
+
     private func actionCard(_ a: Action) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 2) {
             if let e = a.entity {
-                Text(e.displayName).font(.headline)
-                Text([e.cls, e.material, e.areaM2.map { String(format: "%.1f m²", $0) }].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                Button("Remove", systemImage: "scissors") { removeEntity(e); action = nil }
-                Button("Remove & Run Edit", systemImage: "play.fill") { removeEntity(e); action = nil; runEdit() }
-                Button("Accept", systemImage: "checkmark") { acceptEntity(e); action = nil }
-                Button("Reject", systemImage: "xmark") { acceptEntity(e, reject: true); action = nil }
+                cardHead(e.displayName, line([e.cls, e.material, e.areaM2.map { String(format: "%.1f m²", $0) }]))
+                HouseTextLink("Accept") { acceptEntity(e); action = nil }
+                HouseTextLink("Reject") { acceptEntity(e, reject: true); action = nil }
+                HouseTextLink("Mark for removal") { removeEntity(e); action = nil }
+                HouseTextLink("Remove it now") { action = nil; runEdit(after: removal(of: e)) }
             } else if let m = a.editMark {
-                Text(m.displayName).font(.headline)
-                Text("\(m.cls) mark").font(.caption).foregroundStyle(.secondary)
-                Button("Run Edit Now", systemImage: "play.fill") { action = nil; runEdit() }
-                Button("Delete Mark", systemImage: "trash") { delete(m); action = nil }
+                cardHead(m.displayName, m.cls == "remove" ? "to be removed" : "to be patched")
+                HouseTextLink("Run the edit now") { action = nil; runEdit() }
+                HouseTextLink("Delete the mark") { delete(m); action = nil }
             } else {
-                Text(a.hit ? "Ground here" : "Hole here").font(.headline)
-                Text(a.hit ? "Nothing identified at this point." : "No mesh under the click; the point is on the ground plane.").font(.caption).foregroundStyle(.secondary)
-                Button("Patch Here", systemImage: "bandage") { patchHere(a.point); action = nil }
-                    .help("The edit run finds the hole around this point and fills it on the surrounding ground")
-                Button("Patch Here & Run Edit", systemImage: "play.fill") { patchHere(a.point); action = nil; runEdit() }
-                Button("Outline a Region to Remove…", systemImage: "scissors") { tool = .edit; editCls = "remove"; current = [a.point]; action = nil }
+                cardHead(a.hit ? "The ground" : "A hole", a.hit ? "nothing is named here" : "the point is on the ground's plane")
+                HouseTextLink("Patch here") { let m = patch(at: a.point); action = nil; Task { await save(marks + [m]) } }
+                HouseTextLink("Patch here now") { action = nil; runEdit(after: marks + [patch(at: a.point)]) }
+                HouseTextLink("Outline what to remove") { tool = .edit; editCls = "remove"; action = nil; Task { current = [a.point] } }   // after the tool's change has cleared the points
             }
-            Divider()
-            Button("Cancel") { action = nil }
+            HouseTextLink("Cancel") { action = nil }
         }
-        .buttonStyle(.borderless)
-        .padding(10)
+        .padding(House.Space.md)
         .frame(width: 230, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+        .background(House.Ink.windowGround, in: RoundedRectangle(cornerRadius: House.Radius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: House.Radius.card, style: .continuous).strokeBorder(House.Ink.hairline))
         .position(x: a.screen.x + 125, y: a.screen.y + 90)
     }
 
-    private func patchHere(_ p: SIMD3<Double>) {
-        let item = MarkItem(id: "p\(Int(Date().timeIntervalSince1970))", role: "edit", cls: "patch", shape: "point", points: [[p.x, p.y, p.z]],
-                            name: "patch here", text: text.isEmpty ? nil : text, at: Format.now())
-        Task { await save(marks + [item]) }
+    private func cardHead(_ title: String, _ under: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(House.Face.text(House.Face.body, .medium)).foregroundStyle(House.Ink.selected).lineLimit(1)
+            Text(under).font(.quietLine).foregroundStyle(House.Ink.quiet)
+        }
+        .padding(.horizontal, House.Space.xs).padding(.bottom, House.Space.xs)
     }
 
-    /// An edit run on this model with every marks recording on its frame (your marks and the inventory).
-    private func runEdit() {
+    private func patch(at p: SIMD3<Double>) -> MarkItem {
+        MarkItem(id: "p\(Int(Date().timeIntervalSince1970))", role: "edit", cls: "patch", shape: "point", points: [[p.x, p.y, p.z]],
+                 name: "patch here", text: text.isEmpty ? nil : text, at: Format.now())
+    }
+
+    /// An edit run on this model with every marks recording on its frame (your marks and the inventory), once the marks
+    /// it is to follow are saved.
+    private func runEdit(after items: [MarkItem]? = nil) {
         guard !startingEdit else { return }
         startingEdit = true
         Task {
-            // the save that preceded this may still be in flight: let it land first
-            try? await Task.sleep(for: .milliseconds(400))
+            if let items { await save(items) }
             await ws.refresh()
+            let env = ws.environment(self.env.id) ?? self.env
             var ids = env.humanMarks(for: record).map(\.rec.id)
             if let own = marksRecordingId, !ids.contains(own) { ids.append(own) }
-            if let inv = ws.environment(env.id)?.inventory(for: record) { ids.append(inv.rec.id) }
-            let step = RunStep(kind: .edit, inputs: ["asset": [record.asset.id], "marks": ids], settings: RunSettings(), label: "from full view")
+            if let inv = env.inventory(for: record) { ids.append(inv.rec.id) }
+            let step = RunStep(kind: .edit, inputs: ["asset": [record.asset.id], "marks": ids], settings: RunSettings(), label: "from the model")
             _ = await ws.createRuns(env: env.id, steps: [step])
             startingEdit = false
         }
     }
 
     private var hint: String {
+        let points = current.isEmpty ? "" : ", " + Format.count(current.count, "point")
         switch tool {
-        case .select: return selectedEntity.map { "entity \($0) selected" } ?? "click an entity outline to select it"
-        case .element: return "\(cls)\(cls == "area" ? " · \(material)" : "") · \(shape) · \(current.count) point\(current.count == 1 ? "" : "s")"
-        case .edit: return "\(editCls) · outline the region · \(current.count) point\(current.count == 1 ? "" : "s")"
-        case .measure: return current.isEmpty ? "click point A on the mesh" : current.count == 1 ? "now click point B" : "type the metres you taped between A and B"
+        case .select: return status.isEmpty ? "Click a thing to choose it" : status
+        case .element: return "Mark \(cls == "area" ? material : cls)" + points
+        case .edit: return "Outline what to \(editCls)" + points
+        case .measure: return current.isEmpty ? "Click the first end" : current.count == 1 ? "Now the other end" : "Type what the tape said"
         }
     }
 
@@ -233,7 +233,7 @@ struct MeshEditorView: View {
             }
         }
         if !current.isEmpty {
-            out.append(Overlay(id: "current", points: current.map(toScene), closed: false, color: NSColor(Theme.accent), alpha: 1, dots: true, lift: 0.04, label: nil))
+            out.append(Overlay(id: "current", points: current.map(toScene), closed: false, color: NSColor(PlanInk.measured), alpha: 1, dots: true, lift: 0.04, label: nil))
         }
         return out
     }
@@ -263,7 +263,7 @@ struct MeshEditorView: View {
         switch tool {
         case .select:
             selectedEntity = entityAt(p).map(entityId)
-            if let e = selectedEntity { status = "selected \(e)" }
+            status = selectedEntity.flatMap { id in entities.first { entityId($0) == id } }?.displayName ?? ""
         case .element, .edit:
             if shape == "point" && tool == .element { current = [p]; finishMark() } else { current.append(p) }
         case .measure:
@@ -337,11 +337,13 @@ struct MeshEditorView: View {
         Task { await save(marks.filter { $0.entity != eid || $0.isEdit } + [item]) }
     }
 
-    private func removeEntity(_ e: MarkItem) {
+    private func removal(of e: MarkItem) -> [MarkItem] {
         let eid = entityId(e)
         let item = MarkItem(id: "r-\(eid)", role: "edit", cls: "remove", shape: e.shape, points: e.points, name: e.name, entity: eid, at: Format.now())
-        Task { await save(marks.filter { !($0.entity == eid && $0.isEdit) } + [item]) }
+        return marks.filter { !($0.entity == eid && $0.isEdit) } + [item]
     }
+
+    private func removeEntity(_ e: MarkItem) { Task { await save(removal(of: e)) } }
 
     private func delete(_ m: MarkItem) { Task { await save(marks.filter { $0.id != m.id }) } }
 
@@ -352,7 +354,7 @@ struct MeshEditorView: View {
         } else if let id = await ws.createMarksRecording(env: env.id, name: "Marks on \(record.asset.name)", model: record.asset.id, items: items, open: false) {
             marksRecordingId = id
         }
-        status = "\(items.count) mark\(items.count == 1 ? "" : "s") saved"
+        status = Format.count(items.count, "mark") + " saved"
     }
 
     /// Continue the given marks recording, else the newest of your own on this model's frame, if there is one.
@@ -374,8 +376,10 @@ struct MeshEditorView: View {
 
     // MARK: measurements
 
+    private var typed: Double? { Double(meters.replacingOccurrences(of: ",", with: ".")).flatMap { $0 > 0 ? $0 : nil } }
+
     private func addMeasurement() {
-        guard current.count == 2, let m = Double(meters.replacingOccurrences(of: ",", with: ".")), m > 0 else { return }
+        guard current.count == 2, let m = typed else { return }
         let item = MeasurementItem(id: "m\(Int(Date().timeIntervalSince1970))", model: record.asset.id, a3d: [current[0].x, current[0].y, current[0].z],
                                    b3d: [current[1].x, current[1].y, current[1].z], meters: m, note: note.isEmpty ? nil : note, at: Format.now())
         current = []
@@ -390,7 +394,7 @@ struct MeshEditorView: View {
                 _ = await ws.createMeasurementRecording(env: env.id, name: "Mesh measurements", items: [item], north: nil)
                 measureRecordingId = env.measurementRecordings.last?.rec.id
             }
-            status = "measurement saved"
+            status = "Length saved"
         }
     }
 
@@ -398,158 +402,108 @@ struct MeshEditorView: View {
 
     private var panel: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: House.Space.xl) {
                 toolBox
-                Divider()
                 if !entities.isEmpty { entityList }
-                Divider()
                 markList
             }
-            .padding(14)
+            .padding(House.Space.lg)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
+        .background(House.Ink.windowGround)
     }
+
+    /// The words of a choice as a form's line, for the lists of classes and materials.
+    private func words(_ list: [String]) -> [(String, String)] { list.map { ($0, $0.prefix(1).uppercased() + $0.dropFirst()) } }
 
     @ViewBuilder private var toolBox: some View {
         switch tool {
         case .select:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Select").font(.headline)
-                Text("Click inside an entity's outline to select it, then accept it as a mark, correct it, reject it, or mark it for removal.")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let id = selectedEntity, let e = entities.first(where: { entityId($0) == id }) { entityCard(e) }
-            }
+            if let id = selectedEntity, let e = entities.first(where: { entityId($0) == id }) { entityCard(e) }
         case .element:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Mark an element").font(.headline)
-                Picker("Class", selection: $cls) { ForEach(MarkItem.elementClasses, id: \.self) { Text($0).tag($0) } }
-                if cls == "area" { Picker("Material", selection: $material) { ForEach(MarkItem.materials, id: \.self) { Text($0).tag($0) } } }
-                Picker("Shape", selection: $shape) { Text("polygon").tag("polygon"); Text("line").tag("line"); Text("point").tag("point") }.pickerStyle(.segmented)
-                TextField("Name", text: $name, prompt: Text(cls == "area" ? "sand pit" : cls == "fence" ? "back fence" : "name"))
-                TextField("Note", text: $note, prompt: Text("optional"))
-                Text("Click the mesh for each corner. Walls and fences are lines along their base; areas and stairs are polygons.")
-                    .font(.caption).foregroundStyle(.secondary)
+            HouseSection("Mark", why: "Click the model at each corner. Walls and fences are lines along their foot; areas and stairs are closed.") {
+                VStack(alignment: .leading, spacing: 0) {
+                    ChoiceLine("Kind", $cls, words(MarkItem.elementClasses))
+                    if cls == "area" { ChoiceLine("Material", $material, words(MarkItem.materials)) }
+                    ChoiceLine("Shape", $shape, [("polygon", "Closed"), ("line", "A line"), ("point", "A point")])
+                    HouseFactField(label: "Name", prompt: cls == "area" ? "Sand pit" : cls == "fence" ? "Back fence" : "If you like", text: $name)
+                    HouseFactField(label: "Note", text: $note)
+                }
+                .padding(.horizontal, -House.Row.inset)
             }
         case .edit:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Mark an edit").font(.headline)
-                Picker("Edit", selection: $editCls) { Text("remove").tag("remove"); Text("patch").tag("patch") }.pickerStyle(.segmented)
-                TextField("Name", text: $name, prompt: Text(editCls == "remove" ? "the bike" : "lawn hole"))
-                if editCls == "patch" { TextField("What belongs there", text: $text, prompt: Text("lawn")) }
-                Text(editCls == "remove" ? "Outline the thing roughly; the edit run grows the selection to the whole object underneath. To remove a known entity, select it instead."
-                                         : "Outline the hole; the edit run fills it on the surrounding ground and textures it from the neighbours.")
-                    .font(.caption).foregroundStyle(.secondary)
+            HouseSection("Edit", why: "Outline a thing roughly to remove it: the edit grows to the whole of what is under the outline. Outline a hole to patch it: it is filled on the ground around it.") {
+                VStack(alignment: .leading, spacing: 0) {
+                    ChoiceLine("Do", $editCls, [("remove", "Remove it"), ("patch", "Patch it")])
+                    HouseFactField(label: "Name", prompt: editCls == "remove" ? "The bike" : "Hole in the lawn", text: $name)
+                    if editCls == "patch" { HouseFactField(label: "Fill with", prompt: "Lawn", text: $text) }
+                }
+                .padding(.horizontal, -House.Row.inset)
             }
         case .measure:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Measure on the mesh").font(.headline)
-                HStack {
-                    TextField("metres", text: $meters).frame(width: 90).onSubmit(addMeasurement)
-                    Text("m").foregroundStyle(.secondary)
-                    Button("Add", systemImage: "plus") { addMeasurement() }.buttonStyle(.glassProminent)
-                        .disabled(current.count < 2 || (Double(meters.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 0)
+            HouseSection("Measure", why: "Click the two ends on the model and type what the tape said. Every plan of this model uses it.") {
+                VStack(alignment: .leading, spacing: 0) {
+                    HouseFactField(label: "Metres", text: $meters, submit: addMeasurement)
+                    HouseFactField(label: "Note", prompt: "Patio's edge", text: $note)
+                    HouseWordButton("Add", strong: true) { addMeasurement() }.disabled(current.count < 2 || typed == nil)
+                        .padding(.horizontal, House.Row.inset).padding(.top, House.Space.sm)
                 }
-                TextField("Note", text: $note, prompt: Text("patio edge"))
-                Text("Two clicks on the mesh and the taped metres. Saved into \(measureRecordingId.flatMap { env.recording($0)?.rec.name } ?? env.measurementRecordings.last?.rec.name ?? "a new measurements recording"); every layout on this model uses it.")
-                    .font(.caption).foregroundStyle(.secondary)
+                .padding(.horizontal, -House.Row.inset)
             }
         }
     }
 
     private func entityCard(_ e: MarkItem) -> some View {
         let state = entityStates[entityId(e)]
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Circle().fill(Overlay.swiftColor(e.color ?? Overlay.palette(e.cls, e.material))).frame(width: 10, height: 10)
-                Text(e.displayName).font(.headline)
-                Spacer()
-                if let st = state { Text(st).font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: Capsule()) }
+        return VStack(alignment: .leading, spacing: House.Space.xs) {
+            HStack(spacing: House.Space.sm) {
+                Text(e.displayName).font(House.Face.display(House.Face.otherName)).foregroundStyle(House.Ink.selected).lineLimit(2)
+                if let state { HouseLabel(text: state, dot: state == "accepted" ? House.Tint.good : House.Ink.quiet) }
             }
-            Text([e.cls, e.material, e.areaM2.map { String(format: "%.1f m²", $0) }, e.heightM.map { String(format: "h %.2f m", $0) },
-                  e.confidence.map { String(format: "%.0f %% sure", $0 * 100) }, e.frames.map { "\($0) frame\($0 == 1 ? "" : "s")" }].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary)
-            if let d = e.note, !d.isEmpty { Text(d).font(.caption) }
-            HStack {
-                Button("Accept", systemImage: "checkmark") { acceptEntity(e) }.disabled(state == "accepted")
-                Button("Reject", systemImage: "xmark") { acceptEntity(e, reject: true) }.disabled(state == "rejected")
-                Button("Remove…", systemImage: "scissors") { removeEntity(e) }.disabled(state == "removed").help("Mark it for the edit run to cut out")
+            Text(line([e.cls, e.material, e.areaM2.map { String(format: "%.1f m²", $0) }, e.heightM.map { String(format: "%.2f m tall", $0) },
+                       e.confidence.map { String(format: "%.0f %% sure", $0 * 100) }, e.frames.map { "seen in " + Format.count($0, "frame") }]))
+                .font(.quietLine).foregroundStyle(House.Ink.quiet)
+            if let d = e.note, !d.isEmpty { Text(d).font(.quietLine).foregroundStyle(House.Ink.text) }
+            HStack(spacing: House.Space.sm) {
+                HouseWordButton("Accept", strong: true) { acceptEntity(e) }.disabled(state == "accepted")
+                HouseWordButton("Reject") { acceptEntity(e, reject: true) }.disabled(state == "rejected")
+                HouseWordButton("Remove", help: "Mark it for the edit to cut out") { removeEntity(e) }.disabled(state == "removed")
             }
-            .buttonStyle(.glass).controlSize(.small)
+            .padding(.top, House.Space.xs)
         }
-        .padding(10)
-        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var entityList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Inventory").font(.headline)
-                Text("\(entities.count) · \(inventory?.rec.name ?? "")").font(.caption).foregroundStyle(.secondary)
-            }
-            let states = entityStates
-            ForEach(entities) { e in
-                Button {
-                    selectedEntity = entityId(e)
-                    tool = .select
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle().fill(Overlay.swiftColor(e.color ?? Overlay.palette(e.cls, e.material))).frame(width: 8, height: 8)
-                        Text(e.displayName).lineLimit(1)
-                        Text(e.cls).font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
-                        if let st = states[entityId(e)] {
-                            Image(systemName: st == "accepted" ? "checkmark.circle.fill" : st == "rejected" ? "xmark.circle" : "scissors")
-                                .foregroundStyle(st == "accepted" ? Theme.ok : .secondary).font(.caption)
-                        }
-                        if let a = e.areaM2 { Text(String(format: "%.1f m²", a)).font(Theme.mono).foregroundStyle(.secondary) }
+        let states = entityStates
+        return HouseSection("Inventory", hanging: true) {
+            HouseStack(entities, first: 12) { e in
+                MarkRow(mark: e, selected: entityId(e) == selectedEntity, action: { selectedEntity = entityId(e); tool = .select }) {
+                    if let st = states[entityId(e)] {
+                        Image(systemName: st == "accepted" ? "checkmark" : st == "rejected" ? "xmark" : "scissors")
+                            .font(.system(size: House.Face.caption, weight: .medium)).foregroundStyle(House.Ink.quiet).help(st)
                     }
-                    .padding(.vertical, 3).padding(.horizontal, 6)
-                    .background(entityId(e) == selectedEntity ? Theme.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
         }
     }
 
     private var markList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Marks").font(.headline)
-                Menu {
-                    ForEach(humanRecordings) { r in
-                        Button(r.rec.id == marksRecordingId ? "✓ \(r.rec.name)" : r.rec.name) { switchRecording(to: r.rec.id) }
-                    }
-                    Divider()
-                    Button("New Marks Recording") { switchRecording(to: nil) }
-                } label: {
-                    Text(marksRecording.map { "\($0.rec.name) · \(marks.count)" } ?? "new recording").font(.caption)
-                }
-                .menuStyle(.borderlessButton).fixedSize()
-                Spacer()
-                if let r = marksRecording { Button("Open") { ws.open(.recording(env.id, r.rec.id)) }.buttonStyle(.link).font(.caption) }
+        HouseSection("Your marks", hanging: true) {
+            HouseChoice(title: marksRecording?.rec.name ?? "New") {
+                ForEach(humanRecordings) { r in Button(r.rec.name) { switchRecording(to: r.rec.id) } }
+                Divider()
+                Button("New marks") { switchRecording(to: nil) }
+                if let r = marksRecording { Button("Open their page") { ws.open(.recording(env.id, r.rec.id)) } }
             }
-            if marks.isEmpty { Text(marksRecording == nil ? "A new marks recording is created with your first mark." : "Accepted entities, drawn elements and edits end up here, saved as you go.").font(.caption).foregroundStyle(.secondary) }
-            if marks.contains(where: \.isEdit) {
-                Button(startingEdit ? "Starting…" : "Run Edit with These Marks", systemImage: "play.fill") { runEdit() }
-                    .buttonStyle(.glassProminent).controlSize(.small).disabled(startingEdit)
-            }
-            ForEach(marks) { m in
-                HStack(spacing: 8) {
-                    Image(systemName: m.isEdit ? (m.cls == "remove" ? "scissors" : "bandage") : m.reject == true ? "xmark.circle" : "pencil.and.outline")
-                        .foregroundStyle(m.isEdit ? Theme.bad : Theme.accent).font(.caption)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(m.displayName).lineLimit(1)
-                        Text([m.role, m.cls, m.material, m.entity.map { "entity \($0)" }, m.reject == true ? "rejected" : nil, "\(m.points.count) pts"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button("Delete", systemImage: "trash") { delete(m) }.labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                if marks.isEmpty { HouseEmpty("None yet. They are kept as you make them.").padding(.horizontal, House.Row.inset) }
+                ForEach(marks) { m in
+                    MarkRow(mark: m, selected: m.id == selectedMark, action: { selectedMark = selectedMark == m.id ? nil : m.id }) { RemoveButton { delete(m) } }
                 }
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
-                .onTapGesture { selectedMark = m.id }
-                .background(m.id == selectedMark ? Theme.accent.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                if marks.contains(where: \.isEdit) {
+                    HouseWordButton(startingEdit ? "Starting" : "Run the edit", strong: true) { runEdit() }.disabled(startingEdit)
+                        .padding(.horizontal, House.Row.inset).padding(.top, House.Space.sm)
+                }
             }
         }
     }
@@ -581,7 +535,10 @@ struct Overlay: Hashable, Identifiable {
         let v = UInt32(h, radix: 16) ?? 0xd97757
         return NSColor(red: CGFloat((v >> 16) & 255) / 255, green: CGFloat((v >> 8) & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
     }
-    static func swiftColor(_ hex: String) -> Color { Color(nsColor: color(hex)) }
+    /// A mark's own colour on a list: its kind's, or what an edit does.
+    static func swiftColor(_ m: MarkItem) -> Color {
+        Color(hex: m.isEdit ? (m.cls == "remove" ? "#b9452c" : "#4a90c8") : m.color ?? palette(m.cls, m.material))
+    }
 
     /// The overlays for a set of marks on a model, given the matrix its preview was exported with (model → levelled).
     /// Generated items (an inventory) are drawn thinner and unlabelled; a person's marks carry their names; edits are red or blue.
@@ -692,6 +649,7 @@ struct EditableModelView: NSViewRepresentable {
                 v.pointOfView = scene.rootNode.childNode(withName: "PreviewCamera", recursively: false)
                 context.coordinator.home = v.pointOfView?.transform
                 context.coordinator.overlayNode.removeFromParentNode()
+                scene.rootNode.childNodes.filter { $0.name == "overlay" }.forEach { $0.removeFromParentNode() }
                 context.coordinator.overlayNode = SCNNode()
                 context.coordinator.overlayNode.name = "overlay"
                 context.coordinator.overlayNode.categoryBitMask = 2
@@ -778,5 +736,9 @@ struct EditableModelView: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ v: SCNView, coordinator: Coordinator) { v.scene = nil }
+    /// The scene is kept for the next view of this model, so what was drawn over it goes with this one.
+    static func dismantleNSView(_ v: SCNView, coordinator: Coordinator) {
+        coordinator.overlayNode.removeFromParentNode()
+        v.scene = nil
+    }
 }

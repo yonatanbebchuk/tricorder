@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import House
 
 enum Format {
     private static let stamp: DateFormatter = {
@@ -27,11 +28,13 @@ enum Format {
         return String(format: "%.1f h", s / 3600)
     }
 
-    /// "2026-09-12 11:36"
+    /// A moment of the record as the house says one: the time today, the day before that.
     static func when(_ t: String?) -> String {
-        guard let t, !t.isEmpty else { return "" }
-        return String(t.replacingOccurrences(of: "T", with: " ").prefix(16))
+        guard let d = parse(t) else { return "" }
+        return Calendar.current.isDateInToday(d) ? "Today, " + House.When.time(d) : House.When.day(d)
     }
+
+    static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? one + "s")" }
 
     /// "11:36"
     static func clock(_ t: String?) -> String {
@@ -122,51 +125,50 @@ enum Format {
             if let s = m.int("size"), s > 0 { p.append(size(s)) }
         default: break
         }
-        return p.joined(separator: " · ")
+        return p.joined(separator: ", ")
     }
 
     static func settingsLine(_ run: Run) -> String { settingsLine(kind: run.kind, run.settings) }
 
     static func settingsLine(kind: RunKind, _ s: RunSettings) -> String {
         switch kind {
-        case .scan: return "\(s.features)+\(s.matcher == "LIGHTGLUE" ? "LightGlue" : "BF") · \(s.matching) · dense L\(s.resLevel) · \(s.measures) meas."
-        case .extend: return "\(s.features)+\(s.matcher == "LIGHTGLUE" ? "LightGlue" : "BF") · dense L\(s.resLevel) · \(s.measures) meas."
-        case .identify: return "\(s.vlm) · every \(s.every)th frame, up to \(s.framesCap) · \(s.review == 1 ? "review" : "no review")"
-        case .layout: return "\(s.pxPerM) px/m · contours \(number(s.contourM)) m · 1:\(s.sheetScale) · boundary: \(s.boundary)"
-        case .edit: return "voxel cut · ground fill · \(s.previewFaces / 1000)k preview"
+        case .scan: return "\(s.features)+\(s.matcher == "LIGHTGLUE" ? "LightGlue" : "BF"), \(s.matching), dense L\(s.resLevel), \(s.measures) meas."
+        case .extend: return "\(s.features)+\(s.matcher == "LIGHTGLUE" ? "LightGlue" : "BF"), dense L\(s.resLevel), \(s.measures) meas."
+        case .identify: return "\(s.vlm), every \(s.every)th frame, up to \(s.framesCap), \(s.review == 1 ? "review" : "no review")"
+        case .layout: return "\(s.pxPerM) px/m, contours \(number(s.contourM)) m, 1:\(s.sheetScale), boundary: \(s.boundary)"
+        case .edit: return "voxel cut, ground fill, \(s.previewFaces / 1000)k preview"
         }
     }
 
-    /// Asset metrics as short tiles: (value, label).
+    /// An asset's numbers as facts: (value, label). A label is a word or two, so it stands in the facts' own column.
     static func assetTiles(_ a: Asset) -> [(String, String)] {
         let m = a.metrics
         var t: [(String, String)] = []
         switch a.kind {
         case .model3d:
-            if let r = m.int("registered") { t.append(("\(r)" + (m.int("images").map { " / \($0)" } ?? ""), "frames registered")) }
-            if let n = m.int("new_registered"), n > 0 { t.append(("\(n)", "new frames added")) }
-            if let d = m.double("dense_points"), d > 0 { t.append((String(format: "%.1fM", d / 1e6), "dense points")) }
-            if let f = m.double("faces"), f > 0 { t.append((String(format: "%.1fM", f / 1e6), "mesh faces")) }
-            if let p = m.int("prompts") { t.append(("\(p)", "measurement prompts")) }
+            if let r = m.int("registered") { t.append(("\(r)" + (m.int("images").map { " / \($0)" } ?? ""), "Frames")) }
+            if let n = m.int("new_registered"), n > 0 { t.append(("\(n)", "New frames")) }
+            if let d = m.double("dense_points"), d > 0 { t.append((String(format: "%.1fM", d / 1e6), "Points")) }
+            if let f = m.double("faces"), f > 0 { t.append((String(format: "%.1fM", f / 1e6), "Faces")) }
+            if let p = m.int("prompts") { t.append(("\(p)", "To measure")) }
         case .sitePlan:
-            if let s = m.double("scale") { t.append((String(format: "%.4f", s), "m per model unit")) }
-            if let n = m.int("measurements") { t.append(("\(n)", "measurements")) }
-            if let r = m.double("max_residual_cm") { t.append((String(format: "±%.1f cm", r), "worst residual")) }
-            if let e = m.int("elements"), e > 0 { t.append(("\(e)", "elements")) }
-            if let c = m.int("contours") { t.append(("\(c)", "contour lines")) }
-            if let s = m.int("sheet_scale") { t.append(("1:\(s)", "sheet scale")) }
+            if let n = m.int("measurements") { t.append(("\(n)", "Taped")) }
+            if let r = m.double("max_residual_cm") { t.append((String(format: "±%.1f cm", r), "Worst miss")) }
+            if let e = m.int("elements"), e > 0 { t.append(("\(e)", "Elements")) }
+            if let c = m.int("contours") { t.append(("\(c)", "Contours")) }
+            if let s = m.int("sheet_scale") { t.append(("1:\(s)", "Sheet")) }
         }
         return t
     }
 
-    /// A generated inventory's numbers as tiles.
+    /// A generated inventory's numbers as facts.
     static func inventoryTiles(_ r: Recording) -> [(String, String)] {
         let m = r.source.metrics ?? [:]
-        var t: [(String, String)] = [("\(r.marks.count)", "entities")]
-        if let f = m.int("frames") { t.append(("\(f)", "frames segmented")) }
-        if let k = m.int("masks") { t.append(("\(k)", "masks named")) }
-        if let v = m.string("vlm") { t.append((v, "named by")) }
-        if let n = m.int("reviewed"), n > 0 { t.append(("\(n)", "reviewed")) }
+        var t: [(String, String)] = [("\(r.marks.count)", "Things")]
+        if let f = m.int("frames") { t.append(("\(f)", "Frames")) }
+        if let k = m.int("masks") { t.append(("\(k)", "Regions")) }
+        if let v = m.string("vlm") { t.append((v, "Named by")) }
+        if let n = m.int("reviewed"), n > 0 { t.append(("\(n)", "Reviewed")) }
         return t
     }
 
@@ -177,7 +179,7 @@ enum Format {
         if let w = v.width, let h = v.height { p.append("\(w)×\(h)") }
         if let f = v.fps, f > 0 { p.append("\(Int(f.rounded())) fps") }
         if v.isHDR { p.append((v.hdr ?? "").uppercased() + " HDR") }
-        return p.joined(separator: " · ")
+        return p.joined(separator: ", ")
     }
 
     static func warnings(recording: Recording?, run: Run) -> [String] {

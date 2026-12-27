@@ -90,7 +90,9 @@ macOS on Apple Silicon. Tested on an M4 Mac mini with 24 GB.
 Install Blender into `/Applications` (blender.org, or `brew install --cask blender`); the Makefile and pipeline
 expect `/Applications/Blender.app`. QCAD (`brew install --cask qcad`) is handy for the DXF.
 
-For the Mac app: Xcode 26 or newer and `brew install xcodegen`.
+For the apps: Xcode 26 or newer, `brew install xcodegen`, and a checkout of the `autobiography` repository beside this
+one (`../autobiography`). The apps' look is its `House` library, and that repository is private, so only someone with
+access to it can build them. The pipeline and its command line need none of it.
 
 ## Environments, recordings, runs, assets
 
@@ -123,29 +125,53 @@ make app                   # xcodegen + xcodebuild, then opens Tricorder.app
 make xcode                 # generate app/Tricorder.xcodeproj and open it in Xcode
 ```
 
-A native SwiftUI app (macOS 26). The sidebar lists environments, each with *Recordings*, *Runs* and *Assets*. The
-environment page shows the current assets on top (the 3D model in an orbitable SceneKit viewer, the site plan as an
-image), then every run linked to the asset it made, then the recordings. A 3D Model page has the viewer, the metrics,
-and *Lay Out Site Plan*; a Site Plan page draws the boundary, walls, contours, grid and measurements over the
-orthomosaic, lets you rotate the plan to align with any edge, and opens the DXF and PDF. A run page is the pipeline:
-inputs → a progress bar with a milestone per stage (segments sized by how long each stage usually takes in that
-environment) → output, a card per stage with a preview of what it produced, its numbers and files, and the log on
-request (⌘L). *New run* is a builder: pick a recipe, drag the inputs from the environment's recordings and assets
-into its slots, and the stage rail turns from grey to colour when every required slot is filled.
+A native SwiftUI app (macOS 26) in the house style. The sidebar lists environments, each with *Recordings*, *Runs* and
+*Assets*. The environment page shows the current assets on top (the 3D model in an orbitable SceneKit viewer, the site
+plan drawn), then every run, then the recordings. A model's page has the viewer, what the pipeline named, and the site
+plans laid out from it; a site plan's page draws the boundary, walls, contours, grid and measurements, over the
+orthomosaic if you like, turns to align with any side, and opens the DXF and PDF. A run's page is the pipeline: what
+went in, what came out, and its steps, each opening to a preview, its files and its log (⌘L). *New run* is a builder:
+choose what to make and drag the environment's recordings and assets into its slots. The pictures above are of the app
+before it took the house style.
 
 The app watches `work/environments` with FSEvents and starts work through `python -m tricorder.pipeline launch …`
 (detached, under `caffeinate`), so quitting the app never kills a run. On first launch it asks for the checkout
-folder (it needs `tricorder/pipeline.py` and `.venv/bin/python`). Sources in `app/Tricorder/`, XcodeGen spec in
+folder (it needs `tricorder/pipeline.py` and `.venv/bin/python`). Sources in `app/Tricorder/` and `app/Shared/`, XcodeGen spec in
 `app/project.yml`; the generated project and build products are git-ignored.
 
 `app/Tricorder/App/DebugHooks.swift` documents the `TRICORDER_*` environment variables that size the window, select
-a page, render a screenshot or walk the demo tour; the screenshots above were made with them.
+a page, take a screenshot or walk the demo tour.
+
+## Sharing an environment
+
+*Share* on an environment makes it one file, `<name>.tricorder`: the 3D model at true scale, the plan, and what is there
+by name. Your footage, the photos, the camera's path and your notes stay behind. Send it by AirDrop, Messages or Mail:
+
+- **On a Mac** it opens in Tricorder, under *Received*, whether or not that Mac has the pipeline.
+- **On an iPhone** it opens in the phone app, below.
+- **In Simulacra** it becomes a world to be in. That needs a true scale, so share an environment that has a site plan.
+
+```bash
+python -m tricorder.pipeline export backyard        # the same file, from the command line; prints where it is
+```
+
+The format is written down in [docs/ENVIRONMENT_FILE.md](docs/ENVIRONMENT_FILE.md).
+
+## iPhone app
+
+Shows the environments someone sent: the model to orbit or to stand in the room (AR), the plan, what is there, and the
+PDF. It makes nothing and talks to no server.
+
+```bash
+make phone                                      # compile it for the simulator, and run the file reader's tests
+TRICORDER_TEAM=<your Apple team id> make xcode  # then run the TricorderPhone scheme on your phone
+```
 
 ## Running on another Mac
 
 The app can show and drive a pipeline that lives on another Mac on your Tailscale tailnet (a Mac mini that never
-sleeps, while you sit at a laptop). Settings ▸ Compute ▸ *Another Mac over SSH*: host, user, the checkout there,
-Test. From then on every command goes over SSH and runs there, runs are launched detached and keep going whatever the
+sleeps, while you sit at a laptop). Settings ▸ Pipeline ▸ *Another Mac*: host, user, the checkout there,
+Try it. From then on every command goes over SSH and runs there, runs are launched detached and keep going whatever the
 laptop does, and the app keeps a local mirror of that Mac's `work/environments` (manifests, logs, previews, site-plan
 files, frames; not the dense clouds, meshes, databases or videos) that it refreshes every few seconds. A new video is
 uploaded into that Mac's `data/` inbox first. The other Mac needs the current `tricorder/pipeline.py` (it answers
@@ -439,7 +465,7 @@ Both are described, with results on the backyard, in the second part of
 ```
 tricorder/      data model (models.py), orchestrator (pipeline.py), stage metrics and previews, migration
 scripts/        the stage scripts, numbered in pipeline order, plus helpers
-app/            the Mac app (SwiftUI); project.yml is the XcodeGen spec
+app/            the Mac app (Tricorder/), the iPhone app (Phone/), what both use (Shared/); project.yml is the XcodeGen spec
 docs/           design notes, research, screenshots
 setup.sh        brew packages, Python venv, OpenMVS build
 Makefile        the commands above

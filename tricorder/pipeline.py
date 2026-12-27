@@ -17,6 +17,7 @@
     python -m tricorder.pipeline run    <env> <run> [--redo preview]   # execute (finished stages kept unless redone), publish
     python -m tricorder.pipeline launch run <env> <run>      # same, detached (own session, caffeinate); used by the Mac app
     python -m tricorder.pipeline list
+    python -m tricorder.pipeline export <env> [--asset plan-1] [--out yard.tricorder]   # one file to share (share.py)
 
 Stage scripts (scripts/01..10, 02_sfm.sh, 02b_register.sh, 03_dense.sh, pick_landmarks.py, solve_scale.py) do the work;
 this module only decides what to run, where to log, records status + metrics + outputs, renders a stage preview, and
@@ -36,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import metrics, previews
+from . import metrics, previews, share
 from .models import (ASSET_KINDS, DATA, ENVS, IMAGE_EXT, RECORDING_KINDS, ROOT, RUN_KINDS, RUN_OUTPUT_IS_RECORDING, VIDEO_EXT, Asset,
                      Environment, FrameSettings, Recording, Run, RunSettings, Stage, next_id, now, slugify, unique_id, list_environments, _check_ids)
 
@@ -995,7 +996,7 @@ def cancel(env_id: str, run_id: str) -> bool:
 
 
 # What the app on another Mac expects of this checkout: bump when a command the app relies on is added or changed.
-PROTOCOL = 2
+PROTOCOL = 3                                       # 3: export
 
 
 def health() -> dict:
@@ -1101,6 +1102,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("inbox", help="videos waiting in data/, as JSON")
     p = sub.add_parser("trash", help="move an environment, or one of its recordings / runs / assets, into work/trash/")
     p.add_argument("env_id"); p.add_argument("kind", nargs="?", choices=["recordings", "runs", "assets"]); p.add_argument("item_id", nargs="?")
+    p = sub.add_parser("export", help="write an environment as one .tricorder file, to share; prints where it is, as JSON")
+    p.add_argument("env_id"); p.add_argument("--asset", help="the model or site plan to share (default: the newest plan, else the newest model)")
+    p.add_argument("--out", help="default: work/exports/<name>.tricorder")
     p = sub.add_parser("migrate-inventories", help="turn inventory assets from before 2026-10-03 into generated marks recordings")
     p.add_argument("env_id")
     p = sub.add_parser("launch", help="start a pipeline command detached (own session, under caffeinate) and return at once")
@@ -1205,6 +1209,14 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "inbox":
         print(json.dumps(inbox()))
+        return 0
+    if a.cmd == "export":
+        try:
+            path = share.export(a.env_id, a.asset, Path(a.out) if a.out else None)
+        except share.ShareError as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(json.dumps({"path": str(path), "size": path.stat().st_size}))
         return 0
     if a.cmd == "trash":
         if bool(a.kind) != bool(a.item_id):

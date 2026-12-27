@@ -1,19 +1,21 @@
-# XcodeGen spec for the native Mac app.  `make xcode` generates Tricorder.xcodeproj (git-ignored) and opens it;
-# `make app` builds it from the command line into app/build/.
+# XcodeGen spec for the Mac app and the iPhone app.  `make xcode` generates Tricorder.xcodeproj (git-ignored) and opens it;
+# `make app` builds the Mac app from the command line into app/build/, `make phone` compiles the iPhone app.
 name: Tricorder
 options:
   bundleIdPrefix: com.yonatanbebchuk
   deploymentTarget:
     macOS: "26.0"
+    iOS: "26.0"
   createIntermediateGroups: true
+# The house style is a library of the autobiography repository, which is private: check it out beside this one
+# (../autobiography from the root of this checkout). None of its code is kept here.
+packages:
+  autobiography:
+    path: ../../autobiography
 settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MACOSX_DEPLOYMENT_TARGET: "26.0"
-    CODE_SIGN_IDENTITY: "-"
-    CODE_SIGN_STYLE: Manual
-    DEVELOPMENT_TEAM: ""
     ENABLE_HARDENED_RUNTIME: NO
     ENABLE_APP_SANDBOX: NO
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -26,10 +28,17 @@ targets:
     platform: macOS
     sources:
       - path: Tricorder
+      - path: Shared
+    dependencies:
+      - package: autobiography
+        product: House
     settings:
       base:
         PRODUCT_NAME: "Tricorder"
         PRODUCT_BUNDLE_IDENTIFIER: com.yonatanbebchuk.Tricorder
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
     info:
       path: Info.plist
       properties:
@@ -41,6 +50,64 @@ targets:
         NSHumanReadableCopyright: "Yonatan Bebchuk"
         NSSupportsAutomaticTermination: false
         NSSupportsSuddenTermination: false
+        CFBundleDocumentTypes: &documents
+          - CFBundleTypeName: Tricorder environment
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.yonatanbebchuk.tricorder.environment]
+        UTExportedTypeDeclarations: &types
+          - UTTypeIdentifier: com.yonatanbebchuk.tricorder.environment
+            UTTypeDescription: Tricorder environment
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [tricorder]
+  # The iPhone app shows the environments someone sent. To put it on a phone, sign it with your own team: set
+  # TRICORDER_TEAM before generating, or choose the team in Xcode.
+  TricorderPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: Phone
+        excludes: [Info.plist]
+      - path: Shared
+    dependencies:
+      - package: autobiography
+        product: House
+    settings:
+      base:
+        PRODUCT_NAME: "Tricorder"
+        PRODUCT_BUNDLE_IDENTIFIER: com.yonatanbebchuk.TricorderPhone
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${TRICORDER_TEAM}
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Phone/Info.plist
+      properties:
+        CFBundleDisplayName: Tricorder
+        CFBundleShortVersionString: "0.1"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        LSSupportsOpeningDocumentsInPlace: false
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleDocumentTypes: *documents
+        UTExportedTypeDeclarations: *types
+  # The reader of the environment file, tested without either app.
+  EnvironmentFileTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      - path: Shared/EnvironmentFile.swift
+      - path: Shared/ReceivedLibrary.swift
+      - path: Shared/PlanOverlay.swift
+      - path: Shared/JSONValue.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yonatanbebchuk.TricorderTests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
 schemes:
   Tricorder:
     build:
@@ -50,3 +117,15 @@ schemes:
       config: Debug
     archive:
       config: Release
+  TricorderPhone:
+    build:
+      targets:
+        TricorderPhone: all
+    run:
+      config: Debug
+  EnvironmentFileTests:
+    build:
+      targets:
+        EnvironmentFileTests: [test]
+    test:
+      targets: [EnvironmentFileTests]

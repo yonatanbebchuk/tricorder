@@ -5,13 +5,12 @@ import SwiftUI
 /// Development-only hooks, all driven by environment variables so a normal launch is unaffected:
 ///   TRICORDER_SELECT=<env>[/recordings|/runs|/assets|/recording/<id>|/run/<id>|/asset/<id>|/new-measurements|/new-run]
 ///   TRICORDER_SMOKE=1                run `pipeline list` through the app's Process wrapper and print the result
-///   TRICORDER_RENDER=<file.png>      after ~3 s, render the current page with ImageRenderer (AppKit-backed parts stay blank)
 ///   TRICORDER_WINDOW=1440x900        size the main window (for consistent screenshots)
 ///   TRICORDER_SCREENSHOT=<file.png>  after ~4 s, a real screenshot of the window via ScreenCaptureKit (needs the
 ///                                    Screen Recording permission for Tricorder; macOS asks once)
 ///   TRICORDER_DEMO=<dir>             walk home → environment → asset → run → recording → assets, one screenshot each
 ///   TRICORDER_DEMO_ENV=<env>         the environment the demo walks (default: the first one)
-///   TRICORDER_QUIT=1                 quit after the render / screenshot / demo
+///   TRICORDER_QUIT=1                 quit after the screenshot / demo
 enum DebugHooks {
     static let env = ProcessInfo.processInfo.environment
 
@@ -69,13 +68,6 @@ enum DebugHooks {
             Task {
                 do { FileHandle.standardError.write(Data("smoke ok:\n\(try await Pipeline.run(Pipeline.Target(c), ["list"]))".utf8)) }
                 catch { FileHandle.standardError.write(Data("smoke failed: \(error)\n".utf8)) }
-            }
-        }
-        if let path = env["TRICORDER_RENDER"] {
-            Task {
-                try? await Task.sleep(for: .seconds(4))
-                render(ws, to: URL(filePath: path))
-                if env["TRICORDER_QUIT"] != nil { NSApp.terminate(nil) }
             }
         }
     }
@@ -157,33 +149,5 @@ enum DebugHooks {
         ws.select(.assets(e.id))
         await shot("assets", after: 4)
         if env["TRICORDER_QUIT"] != nil { NSApp.terminate(nil) }
-    }
-
-    @MainActor
-    static func render(_ ws: Workspace, to url: URL) {
-        var page = AnyView(HomePage())
-        if let route = ws.path.last {
-            switch route {
-            case .recording(let e, let id):
-                if let env = ws.environment(e), let r = env.recording(id) { page = AnyView(RecordingView(env: env, record: r).pageContent) }
-            case .run(let e, let id):
-                if let env = ws.environment(e), let r = env.run(id) { page = AnyView(RunView(env: env, record: r).pageContent) }
-            case .asset(let e, let id):
-                if let env = ws.environment(e), let a = env.asset(id) { page = AnyView(AssetView(env: env, record: a).pageContent) }
-            case .editor(let e, let id, let rec):
-                if let env = ws.environment(e), let a = env.asset(id) { page = AnyView(MeshEditorView(env: env, record: a, initialRecording: rec)) }
-            }
-        } else if let sel = ws.selection, let env = ws.environment(sel.envId) {
-            switch sel {
-            case .environment: page = AnyView(EnvironmentView(record: env).pageContent)
-            case .recordings: page = AnyView(RecordingsView(record: env).pageContent)
-            case .runs: page = AnyView(RunsView(record: env).pageContent)
-            case .assets: page = AnyView(AssetsView(record: env).pageContent)
-            }
-        }
-        let renderer = ImageRenderer(content: page.environment(ws).tint(Theme.accent).frame(width: 1100).background(Color(nsColor: .windowBackgroundColor)))
-        renderer.scale = 1
-        guard let cg = renderer.cgImage else { return }
-        if let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) { try? png.write(to: url) }
     }
 }

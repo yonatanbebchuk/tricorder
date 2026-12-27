@@ -1,3 +1,4 @@
+@preconcurrency import House
 import SwiftUI
 
 struct RecordingsView: View {
@@ -5,29 +6,25 @@ struct RecordingsView: View {
     let record: EnvironmentRecord
 
     var body: some View {
-        ScrollView { pageContent }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .navigationTitle("Recordings")
-            .navigationSubtitle(record.env.name)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Add Recording", systemImage: "video.badge.plus") { ws.requestNewRecording(env: record.id) }
+        Group {
+            if record.recordings.isEmpty {
+                HouseEmpty("No recordings yet. Film a slow walk of the place and drop the video here.", action: "Add a recording") { ws.requestNewRecording(env: record.id) }
+            } else {
+                HousePage { _ in
+                    let r = record.recordings.reversed()
+                    section("Footage", r.filter(\.rec.isFootage), why: "Frames are taken from a video once and shared by every run on it.")
+                    section("Measurements", r.filter(\.isMeasurements), why: "Two points on a frame or on the model and the length between them, taped on site. They give a plan its true scale.")
+                    section("Marks", r.filter { $0.isMarks && !$0.isGenerated })
+                    section("Inventories", r.filter(\.isGenerated), why: "What the pipeline named by itself on a model.")
                 }
             }
-            .dropDestination(for: URL.self) { urls, _ in
-                guard let u = urls.first(where: { ManifestStore.videoExtensions.contains($0.pathExtension.lowercased()) }) else { return false }
-                ws.requestNewRecording(env: record.id, video: u)
-                return true
-            }
+        }
+        .housePageControls { HouseBarButton(icon: "video.badge.plus", help: "Add a recording (⇧⌘N)") { ws.requestNewRecording(env: record.id) } }
+        .dropDestination(for: URL.self) { urls, _ in ws.dropped(urls) { ws.requestNewRecording(env: record.id, video: $0) } }
     }
 
-    var pageContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Recordings", env: record, lead: "Raw data: each recording is one filmed walk. Frames are extracted once and shared by every run on it.")
-            Card("") { RecordingRows(env: record, recordings: record.recordings) }
-        }
-        .padding(28)
-        .frame(maxWidth: 1240, alignment: .leading)
+    @ViewBuilder private func section(_ title: String, _ items: [RecordingRecord], why: String? = nil) -> some View {
+        if !items.isEmpty { HouseSection(title, why: why, hanging: true) { RecordingRows(env: record, recordings: items) } }
     }
 }
 
@@ -35,25 +32,23 @@ struct RunsView: View {
     @Environment(Workspace.self) private var ws
     let record: EnvironmentRecord
 
+    private var canRun: Bool { !record.recordings.isEmpty || !record.assets.isEmpty }
+
     var body: some View {
-        ScrollView { pageContent }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .navigationTitle("Runs")
-            .navigationSubtitle(record.env.name)
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New Run", systemImage: "play.fill") { ws.requestNewRun(env: record.id) }.disabled(record.recordings.isEmpty)
+        Group {
+            if record.runs.isEmpty {
+                if canRun { HouseEmpty("No runs yet.", action: "New run") { ws.requestNewRun(env: record.id) } }
+                else { HouseEmpty("No runs yet. A run needs a recording first.", action: "Add a recording") { ws.requestNewRecording(env: record.id) } }
+            } else {
+                HousePage { _ in
+                    let runs = Array(record.runs.reversed()), working = runs.filter { $0.isRunning || $0.run.isQueued }
+                    if !working.isEmpty { HouseSection("Working", hanging: true) { RunRows(env: record, runs: working) } }
+                    let rest = runs.filter { r in !working.contains { $0.id == r.id } }
+                    if !rest.isEmpty { HouseSection("Finished", hanging: true) { RunRows(env: record, runs: rest) } }
                 }
             }
-    }
-
-    var pageContent: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            PageHeader(title: "Runs", env: record, lead: "Processing jobs. An environment scan turns a recording into a 3D model; a layout turns a measured 3D model into a site plan. Each run publishes one asset.")
-            Card("") { RunsTable(env: record, runs: record.runs.reversed()) }
         }
-        .padding(28)
-        .frame(maxWidth: 1240, alignment: .leading)
+        .housePageControls { HouseBarButton(icon: "play", help: "New run (⇧⌘R)") { ws.requestNewRun(env: record.id) }.disabled(!canRun) }
     }
 }
 
@@ -62,98 +57,18 @@ struct AssetsView: View {
     let record: EnvironmentRecord
 
     var body: some View {
-        ScrollView { pageContent }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .navigationTitle("Assets")
-            .navigationSubtitle(record.env.name)
-    }
-
-    var pageContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            PageHeader(title: "Assets", env: record, lead: "What the runs produced. The newest of each kind is current; everything older is kept as history.")
+        Group {
             if record.assets.isEmpty {
-                Card("") { Text("No assets yet.").foregroundStyle(.secondary) }
-            }
-            if !record.currentAssets.isEmpty {
-                SectionTitle(title: "Current") { EmptyView() }
-                HStack(alignment: .top, spacing: 18) {
-                    ForEach(record.currentAssets) { a in AssetShowcase(env: record, record: a) }
+                HouseEmpty("No assets yet. A scan of a recording makes the first model.")
+            } else {
+                HousePage { m in
+                    HouseSection("Now") { CurrentAssets(env: record).wide(m, 960) }
+                    if !record.historicalAssets.isEmpty {
+                        HouseSection("Earlier", why: "Each was followed by a newer one of its kind.", hanging: true) { AssetRows(env: record, assets: record.historicalAssets) }
+                    }
                 }
             }
-            if !record.historicalAssets.isEmpty {
-                SectionTitle(title: "History", subtitle: "superseded by a newer asset of the same kind") { EmptyView() }
-                Card("") { AssetRows(env: record, assets: record.historicalAssets) }
-            }
         }
-        .padding(28)
-        .frame(maxWidth: 1240, alignment: .leading)
-    }
-}
-
-struct PageHeader: View {
-    let title: String
-    let env: EnvironmentRecord
-    let lead: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(title).font(Theme.display(32))
-                Text(env.env.name).font(Theme.display(22)).foregroundStyle(Theme.accent).italic()
-            }
-            Text(lead).foregroundStyle(.secondary).frame(maxWidth: 720, alignment: .leading)
-        }
-    }
-}
-
-/// Compact asset rows (history lists, derived plans).
-struct AssetRows: View {
-    @Environment(Workspace.self) private var ws
-    let env: EnvironmentRecord
-    let assets: [AssetRecord]
-    @State private var pendingDelete: AssetRecord?
-
-    var body: some View {
-        ForEach(assets) { a in
-            Button { ws.open(.asset(env.id, a.asset.id)) } label: {
-                HStack(spacing: 14) {
-                    Group {
-                        if let t = a.thumbnail {
-                            FileImage(url: t, maxPixel: 400).aspectRatio(contentMode: .fill)
-                        } else {
-                            Rectangle().fill(.quaternary).overlay { Image(systemName: a.asset.kind.symbol).foregroundStyle(.secondary) }
-                        }
-                    }
-                    .frame(width: 96, height: 64).clipShape(RoundedRectangle(cornerRadius: 6)).clipped()
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(a.asset.name).font(.headline)
-                            Text(a.asset.kind.label).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(Format.assetTiles(a.asset).map { "\($0.0) \($0.1)" }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                        Text("from run \(a.asset.runId)" + (env.run(a.asset.runId).map { " · \(env.inputName(of: $0.run))" } ?? "")).font(.caption).foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    Text(Format.when(a.asset.createdAt)).font(.caption).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                Button("Open") { ws.open(.asset(env.id, a.asset.id)) }
-                Button("Show in Finder") { ws.reveal(a.dir) }
-                Divider()
-                Button("Delete Asset…", role: .destructive) { pendingDelete = a }
-            }
-            if a.id != assets.last?.id { Divider() }
-        }
-        .confirmationDialog("Delete \(pendingDelete?.asset.name ?? "")?", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), presenting: pendingDelete) { a in
-            let deps = env.dependents(ofAsset: a.asset.id)
-            Button(deps.recordings.isEmpty && deps.assets.isEmpty ? "Move to Trash" : "Delete All", role: .destructive) { Task { await ws.deleteAsset(a) } }
-        } message: { a in
-            let deps = env.dependents(ofAsset: a.asset.id)
-            Text("The asset folder is moved to the Trash; the runs that made or used it stay. " + Workspace.cascadeText(recordings: deps.recordings, assets: deps.assets))
-        }
+        .housePageControls { HouseBarButton(icon: "square.and.arrow.up", help: "Share the environment (⇧⌘S)") { ws.requestShare(env: record.id) }.disabled(record.assets.isEmpty) }
     }
 }

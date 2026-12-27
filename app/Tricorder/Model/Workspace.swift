@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 /// The app's single source of truth: where the pipeline runs (this checkout, or a Mac on the tailnet), every
 /// environment read from disk, tool health, navigation state, and the actions the views can take.  Reads happen off
@@ -13,10 +14,11 @@ final class Workspace {
     private(set) var compute: Compute?
     private(set) var environments: [EnvironmentRecord] = []
     private(set) var health = Health()
+    private(set) var lastHealth: Date?
     private(set) var lastRefresh: Date?
     private(set) var lastPull: Date?
     private(set) var inbox: [VideoFile] = []
-    /// What a transfer to the remote host is doing right now ("uploading the video · 42 %"), for the sheets.
+    /// What a transfer to the remote host is doing right now ("uploading the video, 42 %"), for the sheets.
     private(set) var transferStatus: String?
 
     // navigation
@@ -28,8 +30,12 @@ final class Workspace {
     var newRecordingFor: EnvRef?
     var newRecordingMeasurements = false
     var newRunRequest: NewRunRequest?
+    var shareRequest: ShareRequest?
     var pendingVideo: URL?
     var lastError: String?
+
+    /// The environments received as files; they are this Mac's own and not part of any checkout's record.
+    let library = ReceivedLibrary()
 
     @ObservationIgnored private var watcher: DirectoryWatcher?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -40,6 +46,7 @@ final class Workspace {
 
     init() {
         if let c = Compute.load() ?? Self.discoverLocal().map(Compute.local) { adopt(c) }
+        Task { await library.load() }
     }
 
     var root: URL? { compute?.root }
@@ -165,6 +172,16 @@ final class Workspace {
         } else {
             health = await Pipeline.health(t)
         }
+        lastHealth = .now
+    }
+
+    /// What keeps the pipeline from working, in a few words; nil when nothing does or nothing is known yet.
+    var trouble: String? {
+        guard root != nil, lastHealth != nil else { return nil }
+        if let h = remote, !health.reachable { return "\(h.label) does not answer" }
+        if remoteNeedsUpdate { return "The pipeline needs an update" }
+        let missing = [("COLMAP", health.colmap), ("OpenMVS", health.openmvs), ("Blender", health.blender), ("Python", health.python)].filter { !$0.1 }.map(\.0)
+        return missing.isEmpty ? nil : missing.joined(separator: ", ") + " missing"
     }
 
     /// The remote checkout is older than what this app sends it.
@@ -176,7 +193,7 @@ final class Workspace {
         do {
             let out = try await Remote.update(h)
             await checkHealth()
-            return "Updated: " + out.split(separator: "\n").joined(separator: " · ")
+            return "Updated: " + out.split(separator: "\n").joined(separator: ", ")
         } catch {
             return "Update failed: \(error.localizedDescription)"
         }
@@ -190,7 +207,7 @@ final class Workspace {
 
     var anyRunning: Bool { environments.contains { $0.isBusy } }
     func environment(_ id: String) -> EnvironmentRecord? { environments.first { $0.id == id } }
-    var selectedEnvironment: EnvironmentRecord? { selection.flatMap { environment($0.envId) } }
+    var selectedEnvironment: EnvironmentRecord? { selection?.envId.flatMap { environment($0) } }
 
     func refreshInbox() async {
         guard let t = target else { return }
@@ -207,6 +224,15 @@ final class Workspace {
     func select(_ s: Selection) {
         selection = s
         path = []
+    }
+
+    /// One Back: to the page before, else from a collection to its environment. Nil when there is nowhere to go.
+    var back: (help: String, action: () -> Void)? {
+        if !path.isEmpty { return ("Back to where you came from (⌘[)", { [weak self] in _ = self?.path.popLast() }) }
+        switch selection {
+        case .recordings(let e), .runs(let e), .assets(let e): return ("Back to the environment (⌘[)", { [weak self] in self?.select(.environment(e)) })
+        default: return nil
+        }
     }
 
     func open(_ route: Route) {
@@ -237,6 +263,47 @@ final class Workspace {
         newRunRequest = NewRunRequest(envId: env, kind: kind, inputId: inputId)
     }
 
+    func requestShare(env: String, asset: String? = nil) {
+        shareRequest = ShareRequest(envId: env, assetId: asset)
+    }
+
+    // MARK: environments as files
+
+    /// Write an environment as one file, ready to send, and say where it is. The pipeline writes it where it lives; from
+    /// another Mac the file is brought here.
+    func export(_ r: ShareRequest) async throws -> URL {
+        guard let t = target else { throw PipelineError("Tricorder does not know where its pipeline is.") }
+        return try await Pipeline.export(t, envId: r.envId, assetId: r.assetId)
+    }
+
+    /// Take in an environment someone sent, and open it.
+    func receive(_ file: URL) async {
+        _ = await attempt("Could not open \(file.lastPathComponent)") { select(.received(try await library.receive(file).id)) }
+    }
+
+    /// Choose an environment file on this Mac.
+    func chooseReceived() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(exportedAs: "com.yonatanbebchuk.tricorder.environment")]
+        panel.message = "Choose an environment someone sent"
+        if panel.runModal() == .OK, let url = panel.url { Task { await receive(url) } }
+    }
+
+    func deleteReceived(_ e: ReceivedEnvironment) async {
+        _ = await attempt("Could not delete \(e.manifest.name)") {
+            try await library.delete(e)
+            if selection == .received(e.id) { goHome() }
+        }
+    }
+
+    /// What was dropped on a window: an environment file is taken in; a video starts what the page says.
+    func dropped(_ urls: [URL], video: (URL) -> Void) -> Bool {
+        if let f = urls.first(where: { $0.pathExtension.lowercased() == EnvironmentFile.pathExtension }) { Task { await receive(f) }; return true }
+        guard let v = urls.first(where: { ManifestStore.videoExtensions.contains($0.pathExtension.lowercased()) }) else { return false }
+        video(v)
+        return true
+    }
+
     // MARK: actions
 
     private func attempt(_ what: String, _ body: () async throws -> Void) async -> Bool {
@@ -246,7 +313,7 @@ final class Workspace {
 
     /// Progress of an upload to the host, for the sheet that started it.
     private func transfer(_ what: String) -> @Sendable (Double) -> Void {
-        { [weak self] pct in Task { @MainActor in self?.transferStatus = "\(what) · \(Int(pct * 100)) %" } }
+        { [weak self] pct in Task { @MainActor in self?.transferStatus = "\(what), \(Int(pct * 100)) %" } }
     }
 
     func createEnvironment(name: String) async -> String? {
@@ -439,7 +506,7 @@ final class Workspace {
     static func cascadeText(recordings: [RecordingRecord], assets: [AssetRecord]) -> String {
         let names = recordings.map(\.rec.name) + assets.map(\.asset.name)
         guard !names.isEmpty else { return "" }
-        return "This also deletes what depends on it: " + names.joined(separator: ", ") + ". Continue?"
+        return "This also deletes what depends on it: " + names.joined(separator: ", ") + "."
     }
 
     func deleteEnvironment(_ e: EnvironmentRecord) async {

@@ -200,16 +200,19 @@ struct Health: Hashable, Sendable {
     var protocolVersion = 0     // the pipeline's PROTOCOL; the app needs Pipeline.protocolVersion
 }
 
-/// Sidebar selection: an environment, or one of its three collections.
+/// Sidebar selection: an environment, one of its three collections, or an environment received as a file.
 enum Selection: Hashable, Sendable {
     case environment(String)
     case recordings(String)
     case runs(String)
     case assets(String)
+    case received(String)
 
-    var envId: String {
+    /// The environment of this checkout's record it belongs to; a received one is not in the record.
+    var envId: String? {
         switch self {
         case .environment(let e), .recordings(let e), .runs(let e), .assets(let e): e
+        case .received: nil
         }
     }
 }
@@ -225,6 +228,13 @@ enum Route: Hashable, Sendable {
 /// Sheet requests carrying their context.
 struct EnvRef: Identifiable, Hashable, Sendable {
     let id: String
+}
+
+/// Sending an environment: made from one of its assets, or, with none named, from the newest plan or model.
+struct ShareRequest: Identifiable, Hashable, Sendable {
+    let envId: String
+    var assetId: String? = nil
+    var id: String { "\(envId)/\(assetId ?? "")" }
 }
 
 struct NewRunRequest: Identifiable, Hashable, Sendable {

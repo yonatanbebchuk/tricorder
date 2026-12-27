@@ -1,3 +1,4 @@
+@preconcurrency import House
 import SwiftUI
 
 /// Add tape measurements: browse the frames of a video recording, click two points on one, type the metres.
@@ -21,72 +22,17 @@ struct MeasurementsEditor: View {
     private var source: RecordingRecord? { sourceId.flatMap { id in videos.first { $0.rec.id == id } } }
     private var frameURL: URL? { selectedFrame.flatMap { source?.imagesDir.appending(path: $0) } }
 
+    private var typed: Double? { Double(meters.replacingOccurrences(of: ",", with: ".")).flatMap { $0 > 0 ? $0 : nil } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: House.Page.gap) {
+            if !items.isEmpty || north != nil { measured }
             if videos.isEmpty {
-                Text("This environment has no video recording yet; measurements are marked on a video's frames.").foregroundStyle(.secondary)
+                HouseEmpty("Lengths are marked on the frames of a video, and there is none here yet.")
             } else {
-                HStack {
-                    Picker("Video", selection: $sourceId) {
-                        ForEach(videos) { v in Text("\(v.rec.name) · \(Format.videoLine(v.rec.source))").tag(String?.some(v.rec.id)) }
-                    }
-                    .frame(maxWidth: 420)
-                    Text(frames.isEmpty ? "no frames extracted yet (scan it first)" : "\(frames.count) frames · click one, then click two points on it")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                FrameStrip(frames: frames, dir: source?.imagesDir, selected: $selectedFrame)
-                if let url = frameURL {
-                    PointPicker(url: url, a: $pointA, b: $pointB, imageSize: $imageSize)
-                        .frame(height: 440)
-                    HStack(spacing: 10) {
-                        Text(pointA == nil ? "Click point A" : pointB == nil ? "Now click point B" : "Line A–B on \(selectedFrame ?? "")")
-                            .foregroundStyle(.secondary)
-                        TextField("metres", text: $meters).textFieldStyle(.roundedBorder).frame(width: 90).onSubmit(add)
-                        Text("m").foregroundStyle(.secondary)
-                        TextField("note", text: $note, prompt: Text("e.g. patio edge, fence post to house corner")).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
-                        Button("Add Measurement", systemImage: "plus") { add() }
-                            .buttonStyle(.glassProminent)
-                            .disabled(pointA == nil || pointB == nil || (Double(meters.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 0)
-                        Button("Clear Points") { pointA = nil; pointB = nil }.disabled(pointA == nil)
-                        Spacer()
-                        TextField("bearing °", text: $bearingText).textFieldStyle(.roundedBorder).frame(width: 80).onSubmit(setNorth)
-                        Button("Set North Here") { setNorth() }.help("Compass bearing you read standing where this frame was shot, facing the same way")
-                            .disabled(Double(bearingText) == nil)
-                    }
-                }
-            }
-            Divider()
-            HStack(alignment: .firstTextBaseline) {
-                Text("Measurements").font(.headline)
-                Text(items.isEmpty ? "none yet" : "\(items.count)").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if let n = north {
-                    Text("north: \(Format.number(n.bearing, digits: 1))° at \(n.frame)").font(.caption).foregroundStyle(.secondary)
-                    Button("Clear North") { north = nil }.buttonStyle(.borderless).font(.caption)
-                }
-            }
-            ForEach(items) { item in
-                HStack(spacing: 12) {
-                    if item.isMesh {
-                        Rectangle().fill(.quaternary).overlay { Image(systemName: "cube.transparent").foregroundStyle(.secondary) }
-                            .frame(width: 96, height: 64).clipShape(RoundedRectangle(cornerRadius: 6))
-                    } else {
-                        ItemPreview(item: item, dir: env.recording(item.recording)?.imagesDir)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "%.2f m", item.meters)).font(.headline)
-                        Text(item.isMesh ? "two points on the mesh of \(env.asset(item.model ?? "")?.asset.name ?? item.model ?? "?")"
-                                         : "\(item.frame) · \(env.recording(item.recording)?.rec.name ?? item.recording)").font(.caption).foregroundStyle(.secondary)
-                        if let n = item.note, !n.isEmpty { Text(n).font(.caption) }
-                    }
-                    Spacer()
-                    if !item.isMesh, item.a.count >= 2, item.b.count >= 2 {
-                        Button("Show") { selectedFrame = item.frame; sourceId = item.recording; pointA = CGPoint(x: item.a[0], y: item.a[1]); pointB = CGPoint(x: item.b[0], y: item.b[1]) }
-                            .buttonStyle(.borderless)
-                    }
-                    Button("Remove", systemImage: "xmark.circle") { items.removeAll { $0.id == item.id } }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
-                }
+                HouseSection("Mark a length", why: "Choose a frame, click its two ends, and type what the tape said. North is the compass bearing you read standing where the frame was shot, facing the same way.") {
+                    if videos.count > 1 { HouseChoice(title: source?.rec.name ?? "Video") { ForEach(videos) { v in Button(v.rec.name) { sourceId = v.rec.id } } } }
+                } content: { marking }
             }
         }
         .onAppear { if sourceId == nil { sourceId = videos.first?.rec.id } }
@@ -99,9 +45,70 @@ struct MeasurementsEditor: View {
         .onChange(of: selectedFrame) { _, _ in pointA = nil; pointB = nil }
     }
 
+    private var measured: some View {
+        HouseSection("Lengths", hanging: true) {
+            ForEach(items) { item in
+                HStack(spacing: House.Space.md) {
+                    if item.isMesh { HouseIcon(name: "cube.transparent").frame(width: 36) } else { ItemPreview(item: item, dir: env.recording(item.recording)?.imagesDir, height: 48).frame(width: 36) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(String(format: "%.2f m", item.meters)).font(House.Face.text(House.Face.body, .medium)).foregroundStyle(House.Ink.selected)
+                        Text([item.note, item.isMesh ? "on \(env.asset(item.model ?? "")?.asset.name ?? "a model")" : "\(env.recording(item.recording)?.rec.name ?? item.recording), \(item.frame)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+                            .font(.quietLine).foregroundStyle(House.Ink.quiet).lineLimit(1)
+                    }
+                    Spacer(minLength: House.Space.sm)
+                    if !item.isMesh, item.a.count >= 2, item.b.count >= 2 { HouseTextLink("Show") { show(item) } }
+                    RemoveButton { items.removeAll { $0.id == item.id } }
+                }
+                .padding(.horizontal, House.Row.inset).padding(.vertical, House.Space.xs)
+            }
+            if let n = north {
+                HStack(spacing: 0) {
+                    HouseFact("North", "\(Format.number(n.bearing, digits: 1))°", note: "at \(n.frame)")
+                    RemoveButton(help: "Forget north") { north = nil }.padding(.trailing, House.Row.inset)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var marking: some View {
+        VStack(alignment: .leading, spacing: House.Space.sm) {
+            if frames.isEmpty {
+                Text("Its frames have not been taken yet.").font(.line).foregroundStyle(House.Ink.quiet)
+            } else {
+                FrameStrip(frames: frames, dir: source?.imagesDir, selected: $selectedFrame)
+            }
+            if let url = frameURL {
+                PointPicker(url: url, a: $pointA, b: $pointB, imageSize: $imageSize).frame(height: 440)
+                HStack(spacing: House.Space.sm) {
+                    if pointB == nil {
+                        Text(pointA == nil ? "Click the first end" : "Now the other end").font(.line).foregroundStyle(House.Ink.text)
+                    } else {
+                        HouseField(prompt: "Metres", text: $meters, width: 90, autofocus: true, submit: add)
+                        HouseField(prompt: "What it is", text: $note, width: 220, submit: add)
+                        HouseWordButton("Add", strong: true) { add() }.disabled(typed == nil)
+                    }
+                    if pointA != nil { HouseTextLink("Clear") { pointA = nil; pointB = nil } }
+                    Spacer(minLength: House.Space.sm)
+                    HouseField(prompt: "Bearing °", text: $bearingText, width: 90, submit: setNorth)
+                    HouseWordButton("Set north") { setNorth() }.disabled(Double(bearingText) == nil)
+                }
+            }
+        }
+    }
+
+    /// Back to the frame a length was marked on, with its ends. The frame changing clears the ends, so they are put
+    /// down after it has.
+    private func show(_ item: MeasurementItem) {
+        sourceId = item.recording
+        selectedFrame = item.frame
+        Task {
+            pointA = CGPoint(x: item.a[0], y: item.a[1])
+            pointB = CGPoint(x: item.b[0], y: item.b[1])
+        }
+    }
+
     private func add() {
-        guard let a = pointA, let b = pointB, let f = selectedFrame, let src = sourceId,
-              let m = Double(meters.replacingOccurrences(of: ",", with: ".")), m > 0 else { return }
+        guard let a = pointA, let b = pointB, let f = selectedFrame, let src = sourceId, let m = typed else { return }
         let n = (items.map { Int($0.id.dropFirst()) ?? 0 }.max() ?? 0) + 1
         items.append(MeasurementItem(id: "m\(n)", recording: src, frame: f, a: [a.x.rounded(), a.y.rounded()], b: [b.x.rounded(), b.y.rounded()],
                                      meters: m, note: note.isEmpty ? nil : note, imageSize: [Int(imageSize.width), Int(imageSize.height)], at: Format.now()))
@@ -130,7 +137,7 @@ struct FrameStrip: View {
                             FileImage(url: dir?.appending(path: f), maxPixel: 200)
                                 .frame(width: 66, height: 110)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(f == selected ? Theme.accent : .clear, lineWidth: 2))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(f == selected ? House.Ink.selected : .clear, lineWidth: 2))
                                 .onTapGesture { selected = f }
                                 .id(f)
                         }
@@ -145,14 +152,14 @@ struct FrameStrip: View {
             if frames.count > 1 {
                 HStack {
                     Slider(value: $index, in: 0...Double(frames.count - 1), step: 1) { _ in selected = frames[Int(index)] }
-                    Text(selected ?? "").font(Theme.mono).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
+                    Text(selected ?? "").font(.figures).foregroundStyle(House.Ink.quiet).frame(width: 110, alignment: .trailing)
                 }
             }
         }
     }
 }
 
-/// The frame at full size; two clicks place A (red) and B (blue), stored in original pixels.
+/// The frame at full size; two clicks place its ends A and B, stored in original pixels.
 struct PointPicker: View {
     let url: URL
     @Binding var a: CGPoint?
@@ -172,9 +179,9 @@ struct PointPicker: View {
                     func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: rect.minX + p.x / size.width * rect.width, y: rect.minY + p.y / size.height * rect.height) }
                     if let pa, let pb {
                         var path = Path(); path.move(to: pt(pa)); path.addLine(to: pt(pb))
-                        ctx.stroke(path, with: .color(Theme.accent), lineWidth: 2)
+                        ctx.stroke(path, with: .color(PlanInk.measured), lineWidth: 2)
                     }
-                    for (p, color, label) in [(pa, Color.red, "A"), (pb, Color.blue, "B")] {
+                    for (p, color, label) in [(pa, PlanInk.measured, "A"), (pb, PlanInk.measured, "B")] {
                         guard let p else { continue }
                         let c = pt(p)
                         ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14)), with: .color(color), lineWidth: 2)
@@ -190,8 +197,7 @@ struct PointPicker: View {
                 if a == nil { a = px } else if b == nil { b = px } else { a = px; b = nil }
             }
         }
-        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+        .framed()
         .task(id: url) { imageSize = await Task.detached { ImageInfo.pixelSize(url) }.value ?? .zero }
     }
 
@@ -219,9 +225,9 @@ struct ItemPreview: View {
                 guard item.a.count >= 2, item.b.count >= 2 else { return }
                 let a = CGPoint(x: item.a[0] / w * width, y: item.a[1] / h * height), b = CGPoint(x: item.b[0] / w * width, y: item.b[1] / h * height)
                 var p = Path(); p.move(to: a); p.addLine(to: b)
-                ctx.stroke(p, with: .color(Theme.accent), lineWidth: 2)
-                ctx.fill(Path(ellipseIn: CGRect(x: a.x - 3, y: a.y - 3, width: 6, height: 6)), with: .color(.red))
-                ctx.fill(Path(ellipseIn: CGRect(x: b.x - 3, y: b.y - 3, width: 6, height: 6)), with: .color(.blue))
+                ctx.stroke(p, with: .color(PlanInk.measured), lineWidth: 2)
+                ctx.fill(Path(ellipseIn: CGRect(x: a.x - 3, y: a.y - 3, width: 6, height: 6)), with: .color(PlanInk.measured))
+                ctx.fill(Path(ellipseIn: CGRect(x: b.x - 3, y: b.y - 3, width: 6, height: 6)), with: .color(PlanInk.measured))
             }
         }
         .frame(width: width, height: height)

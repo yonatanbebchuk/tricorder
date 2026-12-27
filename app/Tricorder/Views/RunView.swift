@@ -1,3 +1,4 @@
+@preconcurrency import House
 import SwiftUI
 
 /// One step of a run's pipeline as the page shows it: the frames stage of each footage recording first, then the
@@ -33,6 +34,7 @@ struct PipelineStep: Identifiable, Hashable {
     }
 }
 
+/// A run: what went in, what comes out, and its steps, each opening to its picture, its files and its log.
 struct RunView: View {
     @Environment(Workspace.self) private var ws
     let env: EnvironmentRecord
@@ -40,9 +42,8 @@ struct RunView: View {
 
     @State private var selected = ""
     @State private var showLog = false
-    @State private var follow = true
-    @State private var confirmCancel = false
-    @State private var confirmDelete = false
+    @State private var cancelling = false
+    @State private var leaving: RunRecord?
 
     private var run: Run { record.run }
     private var running: Bool { record.isRunning }
@@ -70,61 +71,51 @@ struct RunView: View {
     private func expected(_ stage: String) -> Double {
         env.typicalDuration(of: stage, kind: run.kind) ?? RunKind.typicalSeconds[stage] ?? 60
     }
-    private var current: PipelineStep? { steps.first { $0.key == selected } ?? steps.first }
 
     var body: some View {
-        ScrollView { pageContent }
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .navigationTitle("\(run.kind.label) · \(run.id)")
-            .navigationSubtitle(Format.settingsLine(run))
-            .toolbar { toolbarItems }
-            .confirmationDialog("Cancel this run?", isPresented: $confirmCancel) {
-                Button("Cancel Run", role: .destructive) { Task { await ws.cancelRun(record) } }
-            } message: {
-                Text("The stage in progress stops; finished stages are kept.")
+        HousePage { m in
+            ThingHeader(name: "\(run.kind.label) \(run.id)", line: run.label) { StatusLabel(status: run.status) }
+            ForEach(Format.warnings(recording: inputRecordings.first?.rec, run: run), id: \.self) { Warning(text: $0) }
+            facts
+            HouseSection("Steps", hanging: true) {
+                TimelineView(.periodic(from: .now, by: running ? 1 : 3600)) { ctx in
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(steps) { step in
+                            StepRow(step: step, now: ctx.date, selected: step.key == selected) { selected = selected == step.key ? "" : step.key }
+                            if step.key == selected { StepDetail(record: record, step: step, showLog: $showLog).padding(.horizontal, House.Row.inset).padding(.bottom, House.Space.md) }
+                        }
+                    }
+                }
             }
-            .confirmationDialog("Delete run \(run.id) and its working files?", isPresented: $confirmDelete) {
-                Button("Move to Trash", role: .destructive) { Task { await ws.deleteRun(record) } }
-            } message: {
-                Text(run.outputAsset != nil ? "The asset it published stays." : "")
+        }
+        .housePageControls {
+            if running {
+                HouseBarButton(icon: "stop", help: "Stop the run") { cancelling = true }
+            } else if run.isQueued && parentRun != nil {
+                HouseBarButton(icon: "play", help: "Start now, if what it waits for is there") { Task { await ws.startRun(record) } }
+            } else {
+                HouseBarButton(icon: "play", help: "Run again. Finished steps are kept.") { Task { await ws.startRun(record) } }
             }
-            .onAppear { if selected.isEmpty { selected = defaultSelection } }
-            .onChange(of: run.status) { _, _ in if !running { selected = defaultSelection } }
-            .background {
-                Button("") { showLog.toggle() }.keyboardShortcut("l").hidden()   // ⌘L shows or hides the log
+            HouseBarButton(icon: "text.alignleft", help: "The step's log (⌘L)", active: showLog, shortcut: KeyboardShortcut("l", modifiers: .command)) {
+                if selected.isEmpty { selected = defaultSelection; showLog = true } else { showLog.toggle() }
             }
+            HouseBarMenu(icon: "ellipsis", help: "More") {
+                Button("Show in Finder") { ws.reveal(record.dir) }
+                Divider()
+                Button("Move to Trash…", role: .destructive) { leaving = record }.disabled(running)
+            }
+        }
+        .confirmationDialog("Stop this run?", isPresented: $cancelling) {
+            Button("Stop", role: .destructive) { Task { await ws.cancelRun(record) } }
+        } message: { Text("The step in progress stops; finished steps are kept.") }
+        .trashQuestion($leaving) { "run \($0.run.id)" } says: { $0.run.outputAsset != nil ? "What it made stays." : "Its working files go with it." } delete: { r in Task { await ws.deleteRun(r) } }
+        .onAppear { if selected.isEmpty { selected = defaultSelection } }
+        .onChange(of: run.status) { _, _ in if !running { selected = defaultSelection } }
     }
 
     /// The step that is running, else the last one that did anything, else the first.
     private var defaultSelection: String {
         steps.first { $0.stage.status == .running }?.key ?? steps.last { $0.stage.status != .pending }?.key ?? steps.first?.key ?? ""
-    }
-
-    var pageContent: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            header
-            ForEach(Format.warnings(recording: inputRecordings.first?.rec, run: run), id: \.self) { WarningBanner(text: $0) }
-            if run.isQueued, let p = parentRun {
-                WarningBanner(text: "Queued: this run starts by itself when run \(p.run.id) (\(p.run.kind.label), \(p.run.status.rawValue)) publishes its \(p.run.kind.outputLabel.lowercased()).")
-            }
-            rail
-            cards
-            if let step = current { StageDetail(env: env, record: record, step: step, showLog: $showLog, follow: $follow) }
-        }
-        .padding(28)
-        .frame(maxWidth: 1240, alignment: .leading)
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(run.kind.label).font(Theme.display(30))
-            Text("· \(run.id)").font(Theme.display(30)).foregroundStyle(Theme.accent)
-            StatusPill(status: run.status)
-            if !run.label.isEmpty { Text(run.label).foregroundStyle(.secondary) }
-            Spacer()
-            Text([Format.settingsLine(run), Format.duration(totalDuration)].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(Theme.mono).foregroundStyle(.secondary)
-        }
     }
 
     private var totalDuration: Double? {
@@ -133,359 +124,104 @@ struct RunView: View {
         return b.map { $0.timeIntervalSince(a) }
     }
 
-    // MARK: the pipeline: inputs → stages (a progress bar with a milestone per stage) → output
-
-    private var rail: some View {
-        Card("") {
-            TimelineView(.periodic(from: .now, by: running ? 1 : 3600)) { ctx in
-                PipelineRail(steps: steps, now: ctx.date, running: running, selected: $selected,
-                             height: max(96, 30 + 32 * CGFloat(inputCount))) {
-                    inputsNode
-                } trailing: {
-                    outputNode
-                }
-            }
-            if parentRun != nil || !dependants.isEmpty {
-                Divider()
-                HStack(spacing: 14) {
-                    if let p = parentRun {
-                        chainLink(symbol: "arrow.turn.down.right", text: "after \(p.run.kind.label.lowercased()) \(p.run.id)", status: p.run.status) { ws.open(.run(env.id, p.run.id)) }
-                    }
-                    ForEach(dependants) { d in
-                        chainLink(symbol: "arrow.turn.right.down", text: "then \(d.run.kind.label.lowercased()) \(d.run.id)", status: d.run.status) { ws.open(.run(env.id, d.run.id)) }
-                    }
-                    Spacer()
-                }
-            }
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let a = inputAsset { HouseFact("From", a.asset.name, glyph: "chevron.right") { ws.open(.asset(env.id, a.asset.id)) } }
+            else if let p = parentRun { HouseFact("From", "What run \(p.run.id) makes", note: p.run.kind.label, glyph: "chevron.right") { ws.open(.run(env.id, p.run.id)) } }
+            ForEach(inputRecordings) { r in HouseFact(r.id == inputRecordings.first?.id ? (inputAsset == nil && parentRun == nil ? "From" : "With") : "", r.rec.name, note: r.rec.inputKind.label.lowercased(), glyph: "chevron.right") { ws.open(.recording(env.id, r.rec.id)) } }
+            if let a = outputAsset { HouseFact("Made", a.asset.name, glyph: "chevron.right") { ws.open(.asset(env.id, a.asset.id)) } }
+            else if let r = outputRecording { HouseFact("Made", r.rec.name, glyph: "chevron.right") { ws.open(.recording(env.id, r.rec.id)) } }
+            else { HouseFact("Makes", run.kind.outputLabel) }
+            HouseFact("Settings", Format.settingsLine(run))
+            if run.startedAt != nil { HouseFact("Started", Format.when(run.startedAt), note: Format.duration(totalDuration)) }
+            if run.isQueued, let p = parentRun { HouseFact("Waits for", "\(p.run.kind.label) \(p.run.id)", note: p.run.status.rawValue) }
+            ForEach(dependants) { d in HouseFact("Then", "\(d.run.kind.label) \(d.run.id)", note: d.run.status.rawValue, glyph: "chevron.right") { ws.open(.run(env.id, d.run.id)) } }
         }
-    }
-
-    private func chainLink(symbol: String, text: String, status: Status, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).foregroundStyle(.secondary)
-                Text(text)
-                StatusPill(status: status, compact: true)
-            }
-        }
-        .buttonStyle(.link).font(.callout)
-    }
-
-    private var inputCount: Int { (inputAsset != nil || (parentRun != nil && run.inputAssetId == nil) ? 1 : 0) + inputRecordings.count }
-
-    private var inputsNode: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Inputs").font(.caption).foregroundStyle(.secondary)
-            if let p = parentRun, run.inputAssetId == nil {
-                inputChip(symbol: p.run.kind.outputSymbol, name: "\(p.run.kind.outputLabel.lowercased()) from \(p.run.id)", faded: true) { ws.open(.run(env.id, p.run.id)) }
-            }
-            if let a = inputAsset {
-                inputChip(symbol: a.asset.kind.symbol, name: a.asset.name, faded: false) { ws.open(.asset(env.id, a.asset.id)) }
-            }
-            ForEach(inputRecordings) { r in
-                inputChip(symbol: r.rec.inputKind.symbol, name: r.rec.name, faded: false) { ws.open(.recording(env.id, r.rec.id)) }
-            }
-        }
-    }
-
-    private var outputNode: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            Text("Output").font(.caption).foregroundStyle(.secondary)
-            if let a = outputAsset {
-                inputChip(symbol: a.asset.kind.symbol, name: a.asset.name, faded: false) { ws.open(.asset(env.id, a.asset.id)) }
-            } else if let r = outputRecording {
-                inputChip(symbol: "tag", name: r.rec.name, faded: false) { ws.open(.recording(env.id, r.rec.id)) }
-            } else {
-                inputChip(symbol: run.kind.outputSymbol, name: running ? "\(run.kind.outputLabel) · working…" : "\(run.kind.outputLabel) · not published", faded: true, action: nil)
-            }
-        }
-    }
-
-    private func inputChip(symbol: String, name: String, faded: Bool, action: (() -> Void)?) -> some View {
-        let label = HStack(spacing: 6) {
-            Image(systemName: symbol).foregroundStyle(Theme.accent).frame(width: 16)
-            Text(name).lineLimit(1)
-        }
-        .font(.callout)
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .frame(maxWidth: 170, alignment: .leading)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-        .opacity(faded ? 0.6 : 1)
-        return Group {
-            if let action { Button(action: action) { label }.buttonStyle(.plain) } else { label }
-        }
-    }
-
-    // MARK: one card per stage: preview, status, metrics
-
-    private var cards: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(steps) { step in
-                    StageCard(step: step, selected: step.key == selected) { selected = step.key }
-                }
-            }
-            .padding(2)
-        }
-        .scrollIndicators(.hidden)
-    }
-
-    @ToolbarContentBuilder private var toolbarItems: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button(showLog ? "Hide Log" : "Show Log", systemImage: "text.alignleft") { showLog.toggle() }.help("Show the selected stage's log (⌘L)")
-            if running {
-                Button("Cancel", systemImage: "stop.fill") { confirmCancel = true }.help("Stop the pipeline")
-            } else if run.isQueued && parentRun != nil {
-                Button("Run Now", systemImage: "play.fill") { Task { await ws.startRun(record) } }
-                    .help("Try to start now (it still needs the run it waits for to have published)")
-            } else {
-                Button("Run Again", systemImage: "play.fill") { Task { await ws.startRun(record) } }
-                    .help("Execute again; finished stages are kept, the asset is re-published")
-            }
-            Button("Show in Finder", systemImage: "folder") { ws.reveal(record.dir) }
-            Menu {
-                Button("Delete Run…", role: .destructive) { confirmDelete = true }.disabled(running)
-            } label: {
-                Label("More", systemImage: "ellipsis.circle")
-            }
-        }
+        .padding(.horizontal, -House.Row.inset)
     }
 }
 
-/// The bar: one segment per step, its width in proportion to how long the step usually takes, a milestone at every
-/// boundary. Done segments are filled, the running one fills with the clock and shimmers, pending ones are empty.
-struct PipelineRail<Leading: View, Trailing: View>: View {
-    let steps: [PipelineStep]
+/// One step: a dot for where it stands, its name, what it reported, how long it took or has left; while it runs, a line
+/// that fills with the clock against how long it usually takes.
+private struct StepRow: View {
+    let step: PipelineStep
     let now: Date
-    let running: Bool
-    @Binding var selected: String
-    var endWidth: CGFloat = 170
-    var height: CGFloat = 96
-    @ViewBuilder let leading: Leading
-    @ViewBuilder let trailing: Trailing
-
-    private let minSegment: CGFloat = 72
-    private let milestoneWidth: CGFloat = 18
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
 
     var body: some View {
-        GeometryReader { geo in
-            // the bar gets what is left after the two end nodes and the milestones; segments share it by expected time
-            let avail = max(geo.size.width - 2 * endWidth - 24 - CGFloat(steps.count + 1) * milestoneWidth, CGFloat(steps.count) * minSegment)
-            let total = max(steps.reduce(0) { $0 + $1.expected }, 1)
-            let raw = steps.map { max(minSegment, avail * CGFloat($0.expected / total)) }
-            let scale = min(1, avail / max(raw.reduce(0, +), 1))
-            HStack(alignment: .center, spacing: 0) {
-                leading.frame(width: endWidth, alignment: .leading)
-                Spacer(minLength: 12)
-                milestone(status: .done, index: 0, isStart: true)
-                ForEach(Array(steps.enumerated()), id: \.element.key) { i, step in
-                    segment(step, width: raw[i] * scale)
-                    milestone(status: step.stage.status, index: i + 1, isStart: false)
+        Button(action: action) {
+            VStack(spacing: House.Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: House.Space.sm + 2) {
+                    Circle().fill(step.stage.status.color).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                    Text(step.label).font(House.Face.text(House.Face.body, .medium)).foregroundStyle(step.stage.status == .pending ? House.Ink.quiet : House.Ink.selected).lineLimit(1)
+                    Text(Format.stageMetrics(step.name, step.stage.metrics)).font(.quietLine).foregroundStyle(House.Ink.quiet).lineLimit(1)
+                    Spacer(minLength: House.Space.sm)
+                    Text(timing).font(.figures).foregroundStyle(House.Ink.quiet).lineLimit(1).fixedSize()
                 }
-                Spacer(minLength: 12)
-                trailing.frame(width: endWidth, alignment: .trailing)
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-        }
-        .frame(height: height)
-    }
-
-    private func segment(_ step: PipelineStep, width: CGFloat) -> some View {
-        let f = step.fraction(now: now)
-        let color = step.stage.status.color
-        return Button { selected = step.key } label: {
-            VStack(spacing: 5) {
-                Text(step.label)
-                    .font(.caption.weight(step.key == selected ? .semibold : .regular))
-                    .foregroundStyle(step.stage.status == .pending ? .secondary : .primary)
-                    .lineLimit(1)
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary.opacity(0.6)).frame(height: 8)
-                    Capsule().fill(color).frame(width: max(0, (width - 8) * f), height: 8)
-                        .overlay(alignment: .leading) {
-                            if step.stage.status == .running {
-                                Shimmer(width: (width - 8) * f)
-                            }
+                if step.stage.status == .running {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(House.Ink.tagFill)
+                            Capsule().fill(House.Ink.selected).frame(width: geo.size.width * step.fraction(now: now)).animation(.linear(duration: 1), value: now)
                         }
-                        .clipShape(Capsule())
-                        .animation(.linear(duration: 1), value: f)
+                    }
+                    .frame(height: 3)
                 }
-                .frame(width: max(0, width - 8))
-                Text(timing(step, f)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(width: width)
+            .padding(.horizontal, House.Row.inset).padding(.vertical, House.Space.xs + 2)
+            .frame(minHeight: House.Row.height - 4)
+            .background(HousePill(hot: hovered, selected: selected))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 
-    private func timing(_ step: PipelineStep, _ f: Double) -> String {
+    private var timing: String {
         switch step.stage.status {
         case .done: return Format.duration(step.stage.duration)
         case .running:
             let left = max(0, step.expected - (Format.parse(step.stage.startedAt).map { now.timeIntervalSince($0) } ?? 0))
             return left < 5 ? "any moment now" : "about \(Format.duration(left)) left"
-        case .pending: return "~\(Format.duration(step.expected))"
+        case .pending: return "about \(Format.duration(step.expected))"
         default: return step.stage.status.rawValue
         }
     }
-
-    private func milestone(status: Status, index: Int, isStart: Bool) -> some View {
-        ZStack {
-            Circle().fill(Color(nsColor: .controlBackgroundColor)).frame(width: 18, height: 18)
-            Circle().strokeBorder(status == .pending ? Color.secondary.opacity(0.4) : status.color, lineWidth: 2).frame(width: 18, height: 18)
-            switch status {
-            case .done: Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(status.color)
-            case .running: Circle().fill(status.color).frame(width: 8, height: 8)
-            case .failed: Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(status.color)
-            default: Text(isStart ? "" : "\(index)").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
-            }
-        }
-        .offset(y: -1)
-    }
 }
 
-/// A soft highlight sliding along the filled part of a running segment.
-private struct Shimmer: View {
-    let width: CGFloat
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-            LinearGradient(colors: [.clear, .white.opacity(0.55), .clear], startPoint: .leading, endPoint: .trailing)
-                .frame(width: 60, height: 8)
-                .offset(x: -60 + (width + 60) * t)
-        }
-        .frame(width: max(0, width), height: 8, alignment: .leading)
-        .clipped()
-    }
-}
-
-/// A stage as a card: what came out of it (its preview), its state and the numbers it reported.
-struct StageCard: View {
-    let step: PipelineStep
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
-                Group {
-                    if let p = step.previewURL {
-                        FileImage(url: p, maxPixel: 600).aspectRatio(contentMode: .fill)
-                    } else {
-                        Rectangle().fill(.quaternary.opacity(0.4)).overlay {
-                            Image(systemName: placeholderSymbol).font(.title2).foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-                .frame(width: 208, height: 120).clipped()
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(step.label).font(.headline).lineLimit(1)
-                        Spacer()
-                        StatusPill(status: step.stage.status, compact: true)
-                    }
-                    Text([Format.clock(step.stage.startedAt), Format.duration(step.stage.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text(Format.stageMetrics(step.name, step.stage.metrics)).font(.caption).lineLimit(2).frame(minHeight: 28, alignment: .top)
-                    if !step.stage.outputs.isEmpty {
-                        Text("\(step.stage.outputs.count) file\(step.stage.outputs.count == 1 ? "" : "s") · \(Format.size(step.stage.outputs.reduce(0) { $0 + $1.size }))")
-                            .font(.caption2).foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(10)
-            }
-            .frame(width: 208)
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(selected ? Theme.accent : Color(nsColor: .separatorColor), lineWidth: selected ? 2 : 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var placeholderSymbol: String {
-        switch step.stage.status {
-        case .running: "hourglass"
-        case .pending: "circle.dashed"
-        case .failed: "exclamationmark.triangle"
-        default: step.name == "preview" ? "cube.transparent" : "photo"
-        }
-    }
-}
-
-/// The selected stage in full: a large preview (the 3D viewer for the preview stage), what it does, its numbers,
-/// the files it produced (open, reveal) and, on demand, its log.
-struct StageDetail: View {
+/// A step opened: what it made to look at, what went wrong, its files, and its log when asked.
+private struct StepDetail: View {
     @Environment(Workspace.self) private var ws
-    let env: EnvironmentRecord
     let record: RunRecord
     let step: PipelineStep
     @Binding var showLog: Bool
-    @Binding var follow: Bool
-
-    private var live: Bool { step.stage.status == .running }
 
     var body: some View {
-        Card("") {
-            HStack(alignment: .top, spacing: 22) {
-                preview
-                    .frame(width: 520, height: 330)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.separator))
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(step.label).font(Theme.display(22))
-                        StatusPill(status: step.stage.status)
-                        Spacer()
-                        Text([Format.clock(step.stage.startedAt), Format.duration(step.stage.duration)].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(Theme.mono).foregroundStyle(.secondary)
-                    }
-                    Text(step.blurb).foregroundStyle(.secondary)
-                    if !step.stage.metrics.isEmpty {
-                        Text(Format.stageMetrics(step.name, step.stage.metrics)).font(.callout)
-                    }
-                    if let e = step.stage.error, step.stage.status != .done { Text(e).font(.callout).foregroundStyle(Theme.bad).textSelection(.enabled) }
-                    if !step.stage.outputs.isEmpty {
-                        Text("Files").font(.headline).padding(.top, 4)
-                        ForEach(step.stage.outputs) { f in
-                            let url = step.baseDir.appending(path: f.path)
-                            HStack(spacing: 8) {
-                                Button(f.label.isEmpty ? f.path : f.label) { ws.openFile(url) }.buttonStyle(.link).lineLimit(1)
-                                if !f.label.isEmpty { Text(f.path).font(.caption).foregroundStyle(.tertiary).lineLimit(1) }
-                                Spacer()
-                                Text(Format.size(f.size)).font(Theme.mono).foregroundStyle(.secondary)
-                                Button("Reveal in Finder", systemImage: "folder") { ws.reveal(url) }
-                                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Reveal in Finder")
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    HStack {
-                        Spacer()
-                        Button(showLog ? "Hide Log" : "Show Log", systemImage: showLog ? "chevron.up" : "chevron.down") { showLog.toggle() }
-                            .buttonStyle(.glass).help("⌘L")
+        VStack(alignment: .leading, spacing: House.Space.sm) {
+            HStack(spacing: 0) {
+                Text(step.stage.startedAt == nil ? "Not started" : "Started \(Format.when(step.stage.startedAt))").font(.quietLine).foregroundStyle(House.Ink.quiet)
+                if !step.blurb.isEmpty { HouseWhy(text: step.blurb) }
+                Spacer()
+                HouseTextLink(showLog ? "Hide the log" : "Log") { showLog.toggle() }
+            }
+            if let e = step.stage.error, step.stage.status != .done { HouseState(step.stage.status == .failed ? .bad : .attention, e) }
+            if step.name == "preview", step.stage.status == .done, let u = ManifestStore.existing(record.dir.appending(path: "preview.usdz")) {
+                ModelViewer(url: u).frame(height: 360).framed()
+            } else if let p = step.previewURL {
+                FileImage(url: p, maxPixel: 1400).frame(maxWidth: .infinity, maxHeight: 360).framed()
+            }
+            if showLog { LogView(url: step.logURL, live: step.stage.status == .running) }
+            if !step.stage.outputs.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    HouseStack(step.stage.outputs, first: 4) { f in
+                        let url = step.baseDir.appending(path: f.path)
+                        RecordRow(title: f.label.isEmpty ? f.path : f.label, line: f.label.isEmpty ? "" : f.path, trailing: Format.size(f.size)) { ws.openFile(url) } lead: { EmptyView() }
+                            .contextMenu { Button("Show in Finder") { ws.reveal(url) } }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if showLog {
-                LogView(title: step.label, url: step.logURL, live: live, follow: $follow, height: 320)
-            }
-        }
-    }
-
-    @ViewBuilder private var preview: some View {
-        if step.name == "preview", step.stage.status == .done, let u = ManifestStore.existing(record.dir.appending(path: "preview.usdz")) {
-            ModelViewer(url: u)
-        } else if let p = step.previewURL {
-            FileImage(url: p, maxPixel: 1400).padding(6)
-        } else {
-            VStack(spacing: 8) {
-                Image(systemName: step.stage.status == .running ? "hourglass" : "photo").font(.largeTitle).foregroundStyle(.tertiary)
-                Text(step.stage.status == .running ? "working…" : step.stage.status == .pending ? "not started" : "no preview for this stage")
-                    .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, -House.Row.inset)
             }
         }
     }

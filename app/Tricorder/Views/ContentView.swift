@@ -1,29 +1,32 @@
+@preconcurrency import House
 import SwiftUI
 
+/// The window: the house's sidebar and one page beside it.
 struct ContentView: View {
     @Environment(Workspace.self) private var ws
-    @State private var columns: NavigationSplitViewVisibility = .all
 
     var body: some View {
         @Bindable var ws = ws
+        @Bindable var frame = HouseSidebarState.shared
         Group {
-            if ws.root == nil {
+            if ws.root == nil, ws.library.loaded, ws.library.all.isEmpty {
                 SetupView()
             } else {
-                NavigationSplitView(columnVisibility: $columns) {
-                    SidebarView(selection: Binding(get: { ws.selection }, set: { s in if let s { ws.select(s) } else { ws.goHome() } }))
-                        .navigationSplitViewColumnWidth(min: 250, ideal: 300, max: 440)
-                } detail: {
-                    NavigationStack(path: $ws.path) {
-                        rootDetail
-                            .navigationDestination(for: Route.self) { route in routeView(route) }
-                    }
+                HStack(spacing: 0) {
+                    AppSidebar()
+                    page.frame(maxWidth: .infinity, maxHeight: .infinity).background(House.Ink.windowGround)
                 }
+                .overlay(alignment: .topLeading) { HousePageBar() }
             }
         }
-        .sheet(isPresented: $ws.showNewEnvironment) { NewEnvironmentSheet(initialVideo: ws.pendingVideo) }
-        .sheet(item: $ws.newRecordingFor) { ref in NewRecordingSheet(envId: ref.id, initialVideo: ws.pendingVideo, measurements: ws.newRecordingMeasurements) }
-        .sheet(item: $ws.newRunRequest) { req in NewRunSheet(request: req) }
+        .preferredColorScheme(HouseLook.shared.appearance.scheme)
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .toolbar(removing: .title)
+        .houseSheet(isPresented: $frame.settingsOpen, closesOnClickOutside: true) { SettingsSheet().environment(ws) }
+        .sheet(isPresented: $ws.showNewEnvironment) { NewEnvironmentSheet(initialVideo: ws.pendingVideo).environment(ws) }
+        .sheet(item: $ws.newRecordingFor) { ref in NewRecordingSheet(envId: ref.id, initialVideo: ws.pendingVideo, measurements: ws.newRecordingMeasurements).environment(ws) }
+        .sheet(item: $ws.newRunRequest) { req in NewRunSheet(request: req).environment(ws) }
+        .sheet(item: $ws.shareRequest) { req in ShareSheet(request: req).environment(ws) }
         .alert("Something went wrong", isPresented: Binding(get: { ws.lastError != nil }, set: { if !$0 { ws.lastError = nil } })) {
             Button("OK") {}
         } message: {
@@ -31,10 +34,14 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder private var rootDetail: some View {
+    @ViewBuilder private var page: some View {
+        if let route = ws.path.last { routeView(route) } else { root }
+    }
+
+    @ViewBuilder private var root: some View {
         switch ws.selection {
         case nil:
-            HomeView()
+            HomePage()
         case .environment(let id):
             if let e = ws.environment(id) { EnvironmentView(record: e).id(e.id) } else { missing }
         case .recordings(let id):
@@ -43,6 +50,8 @@ struct ContentView: View {
             if let e = ws.environment(id) { RunsView(record: e).id(e.id) } else { missing }
         case .assets(let id):
             if let e = ws.environment(id) { AssetsView(record: e).id(e.id) } else { missing }
+        case .received(let id):
+            if let e = ws.library[id] { ReceivedView(environment: e).id("\(e.id)-\(e.received)") } else { missing }
         }
     }
 
@@ -59,89 +68,81 @@ struct ContentView: View {
         }
     }
 
-    private var missing: some View {
-        ContentUnavailableView("Gone", systemImage: "questionmark.folder", description: Text("That item is no longer on disk."))
-    }
+    private var missing: some View { HouseEmpty("This is no longer on disk.") }
 }
 
-/// The home page: every environment as a card.
-struct HomeView: View {
-    @Environment(Workspace.self) private var ws
-
-    var body: some View {
-        ScrollView { HomePage() }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .navigationTitle("Tricorder")
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let u = urls.first(where: { ManifestStore.videoExtensions.contains($0.pathExtension.lowercased()) }) else { return false }
-            ws.requestNewEnvironment(video: u)
-            return true
-        }
-    }
-
-}
-
-/// The home page content; a separate view so it can be rendered on its own.
+/// Home: what is running, then every environment by its picture, then the ones received.
 struct HomePage: View {
     @Environment(Workspace.self) private var ws
 
+    private let columns = [GridItem(.adaptive(minimum: 190), spacing: House.Space.lg, alignment: .top)]
+    private var running: [(EnvironmentRecord, RunRecord)] { ws.environments.flatMap { e in e.runs.filter(\.isRunning).map { (e, $0) } } }
+
     var body: some View {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("Record it, \(Text("reconstruct").italic().foregroundStyle(Theme.accent)) it, plan it.").font(Theme.display(38))
-                Text("An environment is a place you scan. Its recordings are the raw footage, runs turn them into assets, and every asset stays in the history.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: 640, alignment: .leading)
-                Button("New Environment", systemImage: "plus") { ws.requestNewEnvironment() }
-                    .buttonStyle(.glassProminent)
-                if ws.environments.isEmpty {
-                    Text("Nothing here yet. Drop an iPhone video anywhere in this window to start.").foregroundStyle(.tertiary)
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 18, alignment: .top)], alignment: .leading, spacing: 18) {
-                        ForEach(ws.environments) { env in EnvironmentCard(record: env) }
+        Group {
+            if ws.environments.isEmpty && ws.library.all.isEmpty {
+                if ws.root == nil { HouseEmpty("Tricorder does not know where its pipeline is.", action: "Settings") { HouseSidebarState.shared.openSettings() } }
+                else { HouseEmpty("No environments yet. Drop a video of a place here.", action: "New environment") { ws.requestNewEnvironment() } }
+            } else {
+                HousePage { m in
+                    if !running.isEmpty {
+                        HouseSection("Running", hanging: true) {
+                            ForEach(running, id: \.1.id) { e, r in
+                                RecordRow(title: "\(r.run.kind.label) of \(e.env.name)", line: Self.stage(r), status: .running, trailing: Format.when(r.run.startedAt)) { ws.open(.run(e.id, r.run.id)) } lead: { EmptyView() }
+                            }
+                        }
                     }
-                    .padding(.top, 8)
+                    if !ws.environments.isEmpty {
+                        HouseSection("Environments") {
+                            HouseTextLink("New environment", icon: "plus") { ws.requestNewEnvironment() }
+                        } content: {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: House.Space.xl) {
+                                ForEach(ws.environments) { e in
+                                    Button { ws.select(.environment(e.id)) } label: {
+                                        PictureTile(picture: e.thumbnail, title: e.env.name, line: Self.line(e), busy: e.isBusy)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    if !ws.library.all.isEmpty {
+                        HouseSection("Received") {
+                            HouseTextLink("Open a file", icon: "plus") { ws.chooseReceived() }
+                        } content: {
+                            LazyVGrid(columns: columns, alignment: .leading, spacing: House.Space.xl) {
+                                ForEach(ws.library.all) { e in
+                                    Button { ws.select(.received(e.id)) } label: { ReceivedTile(environment: e) }.buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            .padding(36)
-            .frame(maxWidth: 1300, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .dropDestination(for: URL.self) { urls, _ in ws.dropped(urls) { ws.requestNewEnvironment(video: $0) } }
+    }
+
+    static func line(_ e: EnvironmentRecord) -> String {
+        if let a = e.currentAssets.max(by: EnvironmentRecord.older) { return "\(a.asset.kind == .sitePlan ? "Site plan" : "Model"), \(Format.when(a.asset.createdAt))" }
+        return e.recordings.isEmpty ? "Empty" : Format.count(e.recordings.count, "recording")
+    }
+
+    static func stage(_ r: RunRecord) -> String {
+        guard let k = r.run.kind.stages.first(where: { r.run.stage($0).status == .running }) else { return "" }
+        return ManifestStore.stageLabels[k] ?? k
     }
 }
 
-struct EnvironmentCard: View {
-    @Environment(Workspace.self) private var ws
-    let record: EnvironmentRecord
+private struct ReceivedTile: View {
+    @Environment(ReceivedLibrary.self) private var library
+    let environment: ReceivedEnvironment
+    @State private var cover: URL?
 
     var body: some View {
-        Button { ws.select(.environment(record.id)) } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Group {
-                    if let t = record.thumbnail {
-                        FileImage(url: t, maxPixel: 900).aspectRatio(contentMode: .fill)
-                    } else {
-                        Rectangle().fill(.quaternary).overlay { Image(systemName: "viewfinder").font(.largeTitle).foregroundStyle(.tertiary) }
-                    }
-                }
-                .frame(height: 170)
-                .clipped()
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(record.env.name).font(Theme.display(20)).lineLimit(1)
-                        Spacer()
-                        if record.isBusy { ProgressView().controlSize(.small) }
-                    }
-                    Text("\(record.recordings.count) recording\(record.recordings.count == 1 ? "" : "s") · \(record.runs.count) run\(record.runs.count == 1 ? "" : "s") · \(record.assets.count) asset\(record.assets.count == 1 ? "" : "s")")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let a = record.currentAssets.last {
-                        Text("latest: \(a.asset.name) · \(Format.when(a.asset.createdAt))").font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                    }
-                }
-                .padding(14)
-            }
-            .background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous).strokeBorder(.separator))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        PictureTile(picture: cover, title: environment.manifest.name, line: House.When.day(environment.received))
+            .task(id: environment) { cover = try? await library.open("cover.jpg", of: environment) }
     }
 }

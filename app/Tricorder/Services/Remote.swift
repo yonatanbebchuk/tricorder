@@ -63,12 +63,20 @@ enum Remote {
         return sub + src.lastPathComponent
     }
 
-    /// The host's data/ inbox.
+    /// Bring one file from the host into a folder here.
+    static func fetch(_ h: RemoteHost, _ path: String, into folder: URL) async throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let from = path.hasPrefix("/") ? path : h.path + "/" + path
+        _ = try await exec(rsync, ["-a", "--partial", "-e", ([ssh] + sshOptions(h)).joined(separator: " "), "\(h.address):\(from)", folder.path + "/"])
+        return folder.appending(path: URL(filePath: from).lastPathComponent)
+    }
+
     /// The JSON a pipeline command printed, ignoring anything ssh itself wrote around it.
     static func json(_ out: String) -> Data {
         Data((out.split(separator: "\n").last { $0.hasPrefix("{") || $0.hasPrefix("[") } ?? "").utf8)
     }
 
+    /// The host's data/ inbox.
     static func inbox(_ h: RemoteHost) async throws -> [VideoFile] {
         struct Row: Decodable { let path: String; let size: Int; let modified: Double }
         let out = try await pipeline(h, ["inbox"])

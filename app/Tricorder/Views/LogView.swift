@@ -1,31 +1,29 @@
 import AppKit
+@preconcurrency import House
 import SwiftUI
 
+/// A log as it grows.
 struct LogView: View {
-    let title: String
     let url: URL
     let live: Bool
-    @Binding var follow: Bool
-    var height: CGFloat = 360
+    var height: CGFloat = 320
 
+    @State private var follow = true
     @State private var text = ""
     @State private var truncated = false
 
     private struct Key: Hashable { let path: String; let live: Bool }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Log · \(title)").font(.headline)
-                Spacer()
-                if live { ProgressView().controlSize(.small) }
-                Toggle("Follow", isOn: $follow).toggleStyle(.checkbox)
-                Button("Open", systemImage: "arrow.up.forward.app") { NSWorkspace.shared.open(url) }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).help("Open the log file")
-            }
+        VStack(alignment: .trailing, spacing: House.Space.xs) {
             LogTextView(text: (truncated ? "… (earlier output trimmed)\n" : "") + (text.isEmpty ? "(no output yet)" : text), follow: follow)
                 .frame(height: height)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(House.Ink.tagFill)
+                .clipShape(RoundedRectangle(cornerRadius: House.Radius.row, style: .continuous))
+            HStack(spacing: 0) {
+                if live { HouseTextLink(follow ? "Following" : "Follow", icon: follow ? "arrow.down.to.line" : nil) { follow.toggle() } }
+                HouseTextLink("Open the file") { NSWorkspace.shared.open(url) }
+            }
         }
         .task(id: Key(path: url.path, live: live)) {
             while !Task.isCancelled {
@@ -47,17 +45,15 @@ struct LogTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let sv = NSTextView.scrollableTextView()
         let tv = sv.documentView as! NSTextView
-        let bg = NSColor(srgbRed: 0.098, green: 0.098, blue: 0.094, alpha: 1)
         tv.isEditable = false
         tv.isRichText = false
         tv.usesFindBar = true
         tv.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        tv.textColor = NSColor(white: 0.9, alpha: 1)
-        tv.backgroundColor = bg
+        tv.textColor = .labelColor
+        tv.drawsBackground = false
         tv.textContainerInset = NSSize(width: 10, height: 10)
         tv.isAutomaticQuoteSubstitutionEnabled = false
-        sv.backgroundColor = bg
-        sv.drawsBackground = true
+        sv.drawsBackground = false
         sv.hasVerticalScroller = true
         sv.autohidesScrollers = true
         return sv

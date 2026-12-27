@@ -31,7 +31,7 @@ enum Pipeline {
     }
 
     /// The pipeline PROTOCOL this app was written against; a remote checkout reporting less needs a `git pull`.
-    static let protocolVersion = 2
+    static let protocolVersion = 3
 
     static let blender = URL(filePath: ProcessInfo.processInfo.environment["BLENDER"] ?? "/Applications/Blender.app/Contents/MacOS/Blender")
 
@@ -141,6 +141,15 @@ enum Pipeline {
         let out = try await run(t, ["new-recording", envId] + paths + ["--name", name])
         guard let id = ids(out)["recording"] else { throw PipelineError("no recording id returned") }
         return id
+    }
+
+    /// Write an environment as one file (docs/ENVIRONMENT_FILE.md); on another Mac it is made there and brought here.
+    static func export(_ t: Target, envId: String, assetId: String?) async throws -> URL {
+        struct Made: Decodable { let path: String }
+        let out = try await run(t, ["export", envId] + (assetId.map { ["--asset", $0] } ?? []))
+        guard let made = try? JSONDecoder().decode(Made.self, from: Remote.json(out)) else { throw PipelineError("The pipeline did not say where the file is.") }
+        guard let h = t.remote else { return URL(filePath: made.path) }
+        return try await Remote.fetch(h, made.path, into: h.mirror.appending(path: "work/exports"))
     }
 
     /// Start a run detached (own session, under caffeinate) where the pipeline lives; the call returns at once.

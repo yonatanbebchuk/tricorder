@@ -3,6 +3,7 @@
 #
 #   make setup                                     # brew deps, Python env, OpenMVS build
 #   make app                                       # build + open the native Mac app (app/, needs Xcode 26+, xcodegen)
+#   make phone                                     # compile the iPhone app for the simulator, and test the file reader
 #   make xcode                                     # generate app/Tricorder.xcodeproj and open it in Xcode
 #   make new VIDEO=data/backyard.MOV NAME="Backyard"   # environment + recording + scan run, executed now (foreground)
 #   make run ENV=backyard RUN=r1                   # (re)execute a run: finished stages are kept, then the asset is published
@@ -21,7 +22,7 @@ MATCHER  ?= BRUTEFORCE
 MATCHING ?= vocab
 RES_LEVEL ?= 2
 
-.PHONY: setup app xcode new run layout list lidar migrate
+.PHONY: setup app phone xcode new run layout list lidar migrate
 
 setup:
 	./setup.sh
@@ -29,6 +30,11 @@ setup:
 app:        # native Mac app -> app/build/Build/Products/Release/Tricorder.app
 	cd app && xcodegen generate --quiet && xcodebuild -project Tricorder.xcodeproj -scheme Tricorder \
 	    -configuration Release -derivedDataPath build -quiet build && open "build/Build/Products/Release/Tricorder.app"
+
+phone:      # to put it on a phone: TRICORDER_TEAM=<your team> make xcode, then run the TricorderPhone scheme on it
+	cd app && xcodegen generate --quiet && xcodebuild -project Tricorder.xcodeproj -scheme TricorderPhone \
+	    -destination "generic/platform=iOS Simulator" -derivedDataPath build -quiet build && \
+	    xcodebuild -project Tricorder.xcodeproj -scheme EnvironmentFileTests -destination "platform=macOS" -derivedDataPath build -quiet test
 
 xcode:
 	cd app && xcodegen generate --quiet && open Tricorder.xcodeproj

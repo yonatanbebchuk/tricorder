@@ -1,5 +1,5 @@
+@preconcurrency import House
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A recipe the builder offers: one run kind, or a chain of kinds where each later run takes the previous one's asset.
 struct Recipe: Identifiable, Hashable {
@@ -77,141 +77,76 @@ struct NewRunSheet: View {
     private var missing: [RecipeSlot] { recipe.slots.filter { (filled[$0.id]?.count ?? 0) < $0.slot.min } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("New run").font(Theme.display(26))
-                Text("Pick what to make, then drag its inputs in from \(env?.env.name ?? "the environment"). Every run publishes one asset; earlier ones stay in the history.")
-                    .foregroundStyle(.secondary)
+        HouseForm(title: "New run", keep: busy ? "Starting" : "Start", canKeep: complete && !busy, width: 860, save: start, cancel: { dismiss() }) {
+            HouseFormLine("Make") {
+                HouseChoice(title: recipe.label) {
+                    ForEach(Recipe.all) { r in Button { recipe = r } label: { Label("\(r.label), makes \(r.outputLabel == "Inventory" ? "an inventory" : "a " + r.outputLabel.prefix(1).lowercased() + r.outputLabel.dropFirst())", systemImage: r.symbol) } }
+                }
+                HouseWhy(text: recipe.blurb)
             }
-            .padding(24)
-            recipes.padding(.horizontal, 24)
-            HStack(alignment: .top, spacing: 18) {
+            HStack(alignment: .top, spacing: House.Space.xl) {
                 bucket.frame(width: 300)
-                VStack(alignment: .leading, spacing: 14) {
-                    slotsView
-                    RecipeRail(recipe: recipe, ready: complete)
-                    DisclosureGroup(isExpanded: $showSettings) {
-                        Form {
-                            ForEach(Array(recipe.steps.enumerated()), id: \.offset) { _, k in
-                                Section(k.label) {
-                                    switch k {
-                                    case .layout: LayoutSettingsForm(settings: $settings)
-                                    case .identify: IdentifySettingsForm(settings: $settings)
-                                    case .edit: EditSettingsForm(settings: $settings)
-                                    case .scan, .extend: ReconstructSettingsForm(settings: $settings)
-                                    }
-                                }
-                            }
-                            TextField("Label", text: $label, prompt: Text("optional, e.g. learned features"))
-                        }
-                        .formStyle(.grouped)
-                        .frame(height: recipe.steps.count > 1 ? 360 : 250)
-                    } label: {
-                        Text("Settings · \(Format.settingsLine(kind: recipe.steps.first!, settings))").font(.callout)
+                VStack(alignment: .leading, spacing: House.Space.md) {
+                    ForEach(recipe.slots) { s in
+                        SlotView(slot: s, refs: filled[s.id] ?? [], names: names, stepLabel: recipe.steps.count > 1 ? recipe.steps[s.step].label : nil,
+                                 onDrop: { tokens in drop(tokens, into: s) },
+                                 onRemove: { ref in filled[s.id]?.removeAll { $0 == ref } })
                     }
+                    FoldedSettings {
+                        ForEach(Array(recipe.steps.enumerated()), id: \.offset) { _, k in
+                            if recipe.steps.count > 1 { HouseListHeader(k.label) }
+                            switch k {
+                            case .layout: LayoutSettingsForm(settings: $settings)
+                            case .identify: IdentifySettingsForm(settings: $settings)
+                            case .edit: EditSettingsForm(settings: $settings)
+                            case .scan, .extend: ReconstructSettingsForm(settings: $settings)
+                            }
+                        }
+                        HouseFactField(label: "Label", prompt: "If you like", text: $label)
+                    }
+                    .padding(.leading, -House.Row.inset)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
-            HStack {
-                Text(complete ? "Ready." : "Still needed: " + missing.map { $0.slot.label.lowercased() }.joined(separator: ", ") + ".")
-                    .font(.caption).foregroundStyle(complete ? Theme.ok : .secondary)
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(busy ? "Starting…" : "Start Run") { start() }
-                    .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
-                    .disabled(!complete || busy)
+            .padding(.horizontal, House.Row.inset).padding(.top, House.Space.md)
+            if !complete {
+                Text("Still needs " + missing.map { $0.slot.label.prefix(1).lowercased() + $0.slot.label.dropFirst() }.joined(separator: " and ") + ".")
+                    .font(.quietLine).foregroundStyle(House.Ink.quiet).padding(.horizontal, House.Row.inset).padding(.top, House.Space.sm)
             }
-            .padding(20)
         }
-        .frame(width: 1000, height: showSettings ? 860 : 680)
         .task { prefill() }
         .onChange(of: recipe) { _, _ in prune() }
-    }
-
-    // MARK: recipes
-
-    private var recipes: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 215, maximum: 320), spacing: 10)], alignment: .leading, spacing: 10) {
-            ForEach(Recipe.all) { r in
-                let on = r == recipe
-                Button { recipe = r } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: r.symbol).font(.title3).foregroundStyle(on ? Theme.accent : .secondary).frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(r.label).font(.headline).lineLimit(1)
-                            Text(r.steps.map(\.verb).joined(separator: " → ") + " → \(r.outputLabel)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .background(on ? Theme.accent.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(on ? Theme.accent : Color(nsColor: .separatorColor), lineWidth: on ? 1.5 : 1))
-            }
-        }
     }
 
     // MARK: the bucket: everything in the environment that a run can take
 
     private var bucket: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Inputs available").font(.headline)
-            Text("Drag onto a slot, or click to place.").font(.caption).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let env {
-                        if !env.recordings.isEmpty { Text("Recordings").font(.caption).foregroundStyle(.secondary).padding(.top, 4) }
-                        ForEach(env.recordings) { r in
-                            let ref = InputRef(kind: r.rec.inputKind, id: r.rec.id)
-                            InputChip(ref: ref, name: r.rec.name, detail: detail(r), thumbnail: r.thumbnail,
-                                      usable: canPlace(ref) != nil, placed: isPlaced(ref)) { place(ref) }
-                        }
-                        if !env.assets.isEmpty { Text("Assets").font(.caption).foregroundStyle(.secondary).padding(.top, 8) }
-                        ForEach(env.assets.reversed()) { a in
-                            let ref = InputRef(kind: a.asset.kind.inputKind, id: a.asset.id)
-                            InputChip(ref: ref, name: a.asset.name, detail: Format.when(a.asset.createdAt), thumbnail: a.thumbnail,
-                                      usable: canPlace(ref) != nil, placed: isPlaced(ref)) { place(ref) }
-                        }
-                        if env.recordings.isEmpty && env.assets.isEmpty {
-                            Text("Nothing yet. Add a recording first.").foregroundStyle(.secondary)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                if let env {
+                    if !env.recordings.isEmpty { HouseListHeader("Recordings") }
+                    ForEach(env.recordings) { r in
+                        let ref = InputRef(kind: r.rec.inputKind, id: r.rec.id)
+                        InputChip(ref: ref, name: r.rec.name, detail: detail(r), thumbnail: r.thumbnail, usable: canPlace(ref) != nil, placed: isPlaced(ref)) { place(ref) }
+                    }
+                    if !env.assets.isEmpty { HouseListHeader("Assets") }
+                    ForEach(env.assets.reversed()) { a in
+                        let ref = InputRef(kind: a.asset.kind.inputKind, id: a.asset.id)
+                        InputChip(ref: ref, name: a.asset.name, detail: Format.when(a.asset.createdAt), thumbnail: a.thumbnail, usable: canPlace(ref) != nil, placed: isPlaced(ref)) { place(ref) }
                     }
                 }
             }
         }
-        .padding(14)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(height: 400)
+        .padding(.leading, -House.Row.inset)
     }
 
     private func detail(_ r: RecordingRecord) -> String {
-        if r.isMeasurements { return "\(r.rec.items.count) measurement\(r.rec.items.count == 1 ? "" : "s")" + (r.rec.north != nil ? " · north" : "") }
-        if r.isMarks {
-            if r.isGenerated { return "inventory · \(r.rec.marks.count) entities · on \(r.rec.markModel ?? "?")" }
-            let edits = r.rec.marks.filter(\.isEdit).count
-            return "\(r.rec.marks.count) mark\(r.rec.marks.count == 1 ? "" : "s")" + (edits > 0 ? " · \(edits) edit\(edits == 1 ? "" : "s")" : "") + " · on \(r.rec.markModel ?? "?")"
-        }
-        return Format.videoLine(r.rec.source) + (r.rec.frames.status == .done ? "" : " · frames \(r.rec.frames.status.rawValue)")
+        guard let env else { return "" }
+        return RecordingRows.line(r, env) + (r.rec.isFootage && r.rec.frames.status != .done ? ", frames \(r.rec.frames.status.rawValue)" : "")
     }
 
     // MARK: slots
-
-    private var slotsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(recipe.blurb).foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(recipe.slots) { s in
-                    SlotView(slot: s, refs: filled[s.id] ?? [], names: names, stepLabel: recipe.steps.count > 1 ? recipe.steps[s.step].label : nil,
-                             onDrop: { tokens in drop(tokens, into: s) },
-                             onRemove: { ref in filled[s.id]?.removeAll { $0 == ref } })
-                }
-            }
-        }
-    }
 
     private func names(_ ref: InputRef) -> String {
         guard let env else { return ref.id }
@@ -313,7 +248,7 @@ struct NewRunSheet: View {
     }
 }
 
-/// A thing in the bucket: draggable, clickable, dimmed when the recipe has no slot for it.
+/// A thing in the bucket: dragged onto a slot or clicked into one, dimmed when what is being made has no use for it.
 struct InputChip: View {
     let ref: InputRef
     let name: String
@@ -324,37 +259,15 @@ struct InputChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Group {
-                    if let t = thumbnail { FileImage(url: t, maxPixel: 200).aspectRatio(contentMode: .fill) }
-                    else { Rectangle().fill(.quaternary).overlay { Image(systemName: ref.kind.symbol).foregroundStyle(.secondary) } }
-                }
-                .frame(width: 44, height: 30).clipShape(RoundedRectangle(cornerRadius: 5)).clipped()
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(name).font(.callout.weight(.medium)).lineLimit(1)
-                        Text(ref.kind.label.lowercased()).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                if placed { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.ok) }
-                else if usable { Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary) }
-            }
-            .padding(6)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.separator))
-            .contentShape(Rectangle())
-            .opacity(usable || placed ? 1 : 0.45)
-        }
-        .buttonStyle(.plain)
-        .draggable(ref.token)
-        .help(usable ? "Drag onto a slot, or click to place it" : placed ? "Placed" : "This recipe has no slot for a \(ref.kind.label.lowercased())")
+        RecordRow(title: name, line: detail, action: action) { RowPicture(url: thumbnail, symbol: ref.kind.symbol) }
+            .overlay(alignment: .trailing) { if placed { Image(systemName: "checkmark").font(.system(size: House.Face.caption, weight: .medium)).foregroundStyle(House.Ink.text).padding(.trailing, House.Row.inset) } }
+            .opacity(usable || placed ? 1 : 0.4)
+            .draggable(ref.token)
+            .help(placed ? "Placed" : usable ? "Drag it onto a slot, or click to place it" : "There is no use for it here")
     }
 }
 
-/// A drop target of the recipe: dashed while empty, showing what it takes; filled with chips once given inputs.
+/// What a run takes, and where it is dropped: a heading, and under it what was placed.
 struct SlotView: View {
     let slot: RecipeSlot
     let refs: [InputRef]
@@ -364,87 +277,31 @@ struct SlotView: View {
     let onRemove: (InputRef) -> Void
     @State private var over = false
 
-    private var satisfied: Bool { refs.count >= slot.slot.min }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: slot.slot.accepts.first?.symbol ?? "tray").foregroundStyle(satisfied ? Theme.accent : .secondary)
-                Text(slot.slot.label).font(.headline)
-                if !slot.slot.isRequired { Text("optional").font(.caption2).foregroundStyle(.secondary) }
-                if let stepLabel { Spacer(); Text(stepLabel).font(.caption2).foregroundStyle(.tertiary) }
+        let shape = RoundedRectangle(cornerRadius: House.Radius.row, style: .continuous)
+        VStack(alignment: .leading, spacing: House.Space.xs) {
+            HStack(spacing: House.Space.sm) {
+                Text(slot.slot.label).font(House.Face.text(House.Face.body, .medium)).foregroundStyle(House.Ink.selected)
+                Text([slot.slot.isRequired ? nil : "if you like", stepLabel.map { "for \($0.lowercased())" }].compactMap { $0 }.joined(separator: ", ")).font(.quietLine).foregroundStyle(House.Ink.quiet)
             }
-            if refs.isEmpty {
-                Text("drop " + slot.slot.accepts.map { $0.label.lowercased() }.joined(separator: " or ") + (slot.slot.isSingle ? "" : " (up to \(slot.slot.max))"))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
-            } else {
+            VStack(alignment: .leading, spacing: 0) {
+                if refs.isEmpty {
+                    Text("Drop " + slot.slot.accepts.map { $0.label.lowercased() }.joined(separator: " or ") + " here").font(.line).foregroundStyle(House.Ink.quiet).frame(height: House.Page.fact)
+                }
                 ForEach(refs) { r in
-                    HStack(spacing: 6) {
-                        Image(systemName: r.kind.symbol).foregroundStyle(Theme.accent).frame(width: 14)
-                        Text(names(r)).font(.callout).lineLimit(1)
-                        Spacer()
-                        Button("Remove", systemImage: "xmark.circle.fill") { onRemove(r) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                    HStack(spacing: House.Space.sm) {
+                        HouseIcon(name: r.kind.symbol)
+                        Text(names(r)).font(.line).foregroundStyle(House.Ink.selected).lineLimit(1)
+                        Spacer(minLength: 0)
+                        RemoveButton(help: "Take it out") { onRemove(r) }
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Theme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-                }
-                if !slot.slot.isSingle && refs.count < slot.slot.max {
-                    Text("drop more").font(.caption2).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                    .frame(height: House.Page.fact)
                 }
             }
+            .padding(.horizontal, House.Space.md).padding(.vertical, House.Space.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(over ? House.Ink.selectedFill : House.Ink.tagFill))
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 110, alignment: .top)
-        .background(over ? Theme.accent.opacity(0.08) : (satisfied ? Theme.accent.opacity(0.04) : Color.clear), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(over ? Theme.accent : satisfied ? Theme.accent.opacity(0.6) : Color(nsColor: .separatorColor),
-                          style: StrokeStyle(lineWidth: over ? 2 : 1.2, dash: satisfied ? [] : [6, 4])))
         .dropDestination(for: String.self) { tokens, _ in onDrop(tokens) } isTargeted: { over = $0 }
-    }
-}
-
-/// The recipe's stages as a rail: grey until every required slot is filled, then in colour, ending in the asset.
-struct RecipeRail: View {
-    let recipe: Recipe
-    let ready: Bool
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(recipe.steps.enumerated()), id: \.offset) { i, k in
-                if i > 0 {
-                    node(symbol: recipe.steps[i - 1].outputSymbol, text: recipe.steps[i - 1].outputLabel, strong: true)
-                    connector
-                }
-                ForEach(Array(k.stages.enumerated()), id: \.offset) { j, s in
-                    if j > 0 { connector }
-                    node(symbol: nil, text: ManifestStore.stageLabels[s] ?? s, strong: false)
-                }
-                connector
-            }
-            node(symbol: recipe.outputSymbol, text: recipe.outputLabel, strong: true)
-        }
-        .padding(.vertical, 10).padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .opacity(ready ? 1 : 0.45)
-        .saturation(ready ? 1 : 0)
-        .animation(.easeInOut(duration: 0.25), value: ready)
-    }
-
-    private var connector: some View {
-        Rectangle().fill(ready ? Theme.accent.opacity(0.6) : Color.secondary.opacity(0.4)).frame(height: 2).frame(maxWidth: .infinity)
-    }
-
-    private func node(symbol: String?, text: String, strong: Bool) -> some View {
-        VStack(spacing: 4) {
-            ZStack {
-                Circle().fill(strong ? Theme.accent.opacity(ready ? 0.9 : 0.5) : Color(nsColor: .controlBackgroundColor)).frame(width: strong ? 26 : 14, height: strong ? 26 : 14)
-                Circle().strokeBorder(Theme.accent, lineWidth: strong ? 0 : 2).frame(width: 14, height: 14)
-                if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white) }
-            }
-            Text(text).font(.caption2).foregroundStyle(strong ? .primary : .secondary).lineLimit(1).fixedSize()
-        }
     }
 }

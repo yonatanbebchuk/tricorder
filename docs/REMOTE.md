@@ -20,8 +20,8 @@ observes those files through a mirror. Closing the laptop, losing the tunnel, qu
 | **cadence** | pull + refresh every 5 s while anything runs, every 30 s otherwise (3 / 20 s locally, where FSEvents also fire). Tool health every tenth poll. |
 | **deletes** | `pipeline trash` moves the item into `work/trash/` on the host (the laptop's Trash would only hold the mirror copy). |
 
-Settings ▸ Compute: *This Mac* (the checkout) or *Another Mac over SSH* (host, user, checkout path; Test runs
-`pipeline health` there). The health bar shows the host's name and whether it answered.
+Settings ▸ Pipeline: *This Mac* (the checkout) or *Another Mac* (host, user, checkout path; Test runs
+`pipeline health` there). The foot of the sidebar shows the host's name and whether it answered.
 
 New pipeline commands, for the app on the other Mac: `reconcile`, `cancel <env> <run>`, `health`, `inbox`,
 `trash <env> [recordings|runs|assets <id>]`. The compute Mac needs this version of `tricorder/pipeline.py`; an older
@@ -41,7 +41,7 @@ checkout still mirrors (reconcile is best effort) but cannot be cancelled or tra
 ## What is left
 
 1. **Keeping the mini current is a button.** `pipeline health` reports `PROTOCOL` and the git revision; when the
-   host is behind what the app expects, Settings ▸ Compute shows it and *Update from GitHub* runs `git pull --ff-only`
+   host is behind what the app expects, Settings ▸ Tools shows it and *Update* runs `git pull --ff-only`
    in its checkout over the same SSH connection. Bump `PROTOCOL` in `pipeline.py` and `Pipeline.protocolVersion`
    together whenever the app starts relying on a new command.
 2. **The video on demand.** The recording page's player has nothing to play on a mirror; a "Fetch video" button

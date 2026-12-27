@@ -88,8 +88,8 @@ struct PlanQuantities: View {
                 ForEach(lengths.sorted { $0.key < $1.key }, id: \.key) { k, v in HouseFact(title(k), String(format: "%.1f m", v.double ?? 0)) }
             }
             if case .object(let counts)? = overlay.quantities?["counts"] {
-                let c = counts.sorted { $0.key < $1.key }.filter { !["area", "wall", "fence", "stairs"].contains($0.key) }
-                if !c.isEmpty { HouseFact("Things", c.map { Format.count($0.value.int ?? 0, $0.key) }.joined(separator: ", ")) }
+                let c = counts.sorted { $0.key < $1.key }.filter { !["area", "wall", "fence"].contains($0.key) }
+                if !c.isEmpty { HouseFact("Things", c.map { Format.count($0.value.int ?? 0, $0.key, $0.key == "bush" ? "bushes" : $0.key.hasSuffix("s") ? $0.key : nil) }.joined(separator: ", ")) }
             }
         }
     }
